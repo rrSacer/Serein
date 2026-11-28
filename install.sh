@@ -79,6 +79,13 @@ mkdir -p "$APP_DIR" "$BIN_DIR" "$APP_ENTRY_DIR" "$ICON_DIR"
 install -m 0755 "$BIN" "$APP_DIR/serein.tmp"
 mv -f "$APP_DIR/serein.tmp" "$APP_DIR/serein"
 
+# The native media engine is part of the complete package, alongside the Rust executable.
+if [[ -d "$ROOT/runtime" ]]; then
+  command -v cp >/dev/null || die "o comando cp é necessário para instalar o motor de transmissão"
+  mkdir -p "$APP_DIR/runtime"
+  cp -a "$ROOT/runtime/." "$APP_DIR/runtime/"
+fi
+
 # Cria link simbólico serein-p2p sem afetar o comando serein existente
 ln -sfn "$APP_DIR/serein" "$BIN_DIR/serein-p2p"
 

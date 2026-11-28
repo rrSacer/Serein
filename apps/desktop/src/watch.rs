@@ -792,6 +792,18 @@ impl Watch {
 			}
 			WatchSource::Discord { .. } => unreachable!("Discord source in start_p2p"),
 		};
+		#[cfg(target_os = "linux")]
+		let gamestream = discord_voice::gamestream::is_gamestream_link(&link);
+		#[cfg(not(target_os = "linux"))]
+		if url::Url::parse(&link).is_ok_and(|url| {
+			url.query_pairs()
+				.any(|(k, v)| k == "engine" && v == "gamestream")
+		}) {
+			return Err((
+				Cow::Borrowed("This build does not include the native Sunshine/Moonlight receiver"),
+				link,
+			));
+		}
 		let target = P2pTarget::parse(&link).map_err(|err| (Cow::Borrowed(err), link.clone()))?;
 		let frames = Arc::new(Mutex::new(Scheduled::default()));
 		let pictures = Wake::new(ctx, self.presenter.clone());
@@ -806,6 +818,30 @@ impl Watch {
 			move || wake.request_repaint()
 		});
 		let task = runtime.spawn(async move {
+			#[cfg(target_os = "linux")]
+			let result = if gamestream {
+				discord_voice::gamestream::run_viewer(
+					target,
+					video_sink,
+					viewer_volume,
+					output_device,
+					stats_tx,
+					wake_viewer,
+				)
+				.await
+			} else {
+				p2p_stream::run_p2p_viewer_with_call_audio(
+					target,
+					video_sink,
+					viewer_volume,
+					output_device,
+					audio,
+					stats_tx,
+					wake_viewer,
+				)
+				.await
+			};
+			#[cfg(not(target_os = "linux"))]
 			let result = p2p_stream::run_p2p_viewer_with_call_audio(
 				target,
 				video_sink,

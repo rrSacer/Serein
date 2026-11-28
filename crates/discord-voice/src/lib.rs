@@ -5,6 +5,8 @@ pub mod camera;
 mod capture;
 mod crypto;
 mod diagnostics;
+#[cfg(target_os = "linux")]
+pub mod gamestream;
 mod jitter;
 mod mixer;
 mod p2p_fec;
