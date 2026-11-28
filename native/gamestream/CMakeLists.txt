@@ -29,9 +29,14 @@ add_executable(serein-moonlight main.c
   ${CMAKE_CURRENT_BINARY_DIR}/gamestream/http.c
   ${CMAKE_CURRENT_BINARY_DIR}/gamestream/mkcert.c
   ${CMAKE_CURRENT_BINARY_DIR}/gamestream/xml.c)
-target_include_directories(serein-moonlight PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gamestream)
+target_include_directories(serein-moonlight PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/gamestream ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(serein-moonlight PRIVATE moonlight-common-c PkgConfig::MEDIA OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 target_compile_definitions(serein-moonlight PRIVATE _GNU_SOURCE)
 target_compile_options(serein-moonlight PRIVATE -Wall -Wextra -Wno-deprecated-declarations)
 install(TARGETS serein-moonlight RUNTIME DESTINATION libexec)
 install(FILES COPYING DESTINATION share/licenses/serein-moonlight)
+
+enable_testing()
+add_executable(pairing-bounds-test bounds_test.c)
+target_compile_definitions(pairing-bounds-test PRIVATE _GNU_SOURCE)
+add_test(NAME pairing-bounds COMMAND pairing-bounds-test)

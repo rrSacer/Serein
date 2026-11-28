@@ -37,7 +37,7 @@ async fn record<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(u8, Vec<u8>), S
 	let max = match tag {
 		b'V' => MAX_PICTURE,
 		b'A' => MAX_AUDIO,
-		b'P' => 0,
+		b'P' => 16,
 		b'E' => 1024,
 		_ => return Err("Unknown Moonlight IPC message".into()),
 	};
@@ -186,7 +186,12 @@ pub async fn run_viewer(
 		};
 		match tag {
 			b'P' if !paired => {
-				write_blob(&mut send, pin.as_bytes()).await?;
+				if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+					return Err("Invalid Moonlight pairing identity".into());
+				}
+				let mut approval = Vec::from(pin.as_bytes());
+				approval.extend_from_slice(&bytes);
+				write_blob(&mut send, &approval).await?;
 				let reply = tokio::time::timeout(
 					Duration::from_secs(25),
 					read_blob(&mut recv, MAX_CONTROL),

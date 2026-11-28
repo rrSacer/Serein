@@ -24,10 +24,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Build the real Moonlight core and its in-panel adapter
         run: |
           cmake -S native/gamestream -B target/moonlight -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build target/moonlight --parallel 2
+          ctest --test-dir target/moonlight --output-on-failure
       - name: Bundle the pinned official Sunshine runtime
         run: |
           curl -fL --retry 2 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine_2026.914.233613_x86_64.AppImage' -o target/sunshine.AppImage
@@ -40,12 +43,12 @@ jobs:
       - name: Format, checks and focused regression tests
         run: |
           cargo fmt --all -- --check
-          cargo test --locked -p discord-voice --lib gamestream
+          cargo test --locked -p discord-voice -p platform --features winit/x11,winit/wayland --lib gamestream
           cargo clippy --locked -p discord-voice -p serein --all-targets -- -D warnings
       - name: Build the Serein package and synthetic loopback workload
         run: |
           cargo build --locked --release -p serein --bin serein
-          cargo build --locked --release -p discord-voice --example gamestream_loopback
+          cargo build --locked --release -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
           cp -a target/gamestream-runtime target/release/examples/runtime
       - name: Real Sunshine to Moonlight synthetic loopback
         run: |

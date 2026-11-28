@@ -38,3 +38,34 @@ replace('http.c', 'mem->memory = realloc(mem->memory, mem->size + realsize + 1);
   if (!grown) return 0;
   mem->memory = grown;''')
 replace('http.c', '#include <stdbool.h>', '#include <stdbool.h>\n#include <stdint.h>')
+# Sunshine's SHA-256 challenge is exactly 32 hash bytes + 16 challenge bytes.
+# Reject odd, short, oversized and non-hex input before decoding any HTTP field.
+replace('client.c', '#include "limits.h"', '#include "limits.h"\n#include "bounds.h"')
+replace('client.c', 'char challenge_response_data_enc[64];', 'char challenge_response_data_enc[48];')
+replace('client.c', 'if (strlen(result) / 2 > sizeof(challenge_response_data_enc)) {',
+        'if (!serein_hex_length(result, sizeof(challenge_response_data_enc) * 2, sizeof(challenge_response_data_enc) * 2)) {')
+replace('client.c', 'size_t plaincertlen = strlen(result)/2;', '''if (!serein_hex_length(result, 2, 16384)) { ret = GS_INVALID; goto cleanup; }
+  size_t plaincertlen = strlen(result)/2;''')
+replace('client.c', 'plaincert[plaincertlen] = 0;', '''plaincert[plaincertlen] = 0;
+  /* HTTP pairing must name the exact identity delivered by the pinned broker. */
+  BIO *received_bio = BIO_new_mem_buf(plaincert, plaincertlen);
+  X509 *received_cert = received_bio ? PEM_read_bio_X509(received_bio, NULL, NULL, NULL) : NULL;
+  const char *trusted_path = getenv("SEREIN_MOONLIGHT_CERT");
+  FILE *trusted_file = trusted_path ? fopen(trusted_path, "r") : NULL;
+  X509 *trusted_cert = trusted_file ? PEM_read_X509(trusted_file, NULL, NULL, NULL) : NULL;
+  bool matching_cert = received_cert && trusted_cert && X509_cmp(received_cert, trusted_cert) == 0;
+  if (trusted_file) fclose(trusted_file);
+  BIO_free(received_bio); X509_free(received_cert); X509_free(trusted_cert);
+  if (!matching_cert) { ret = GS_INVALID; goto cleanup; }''')
+replace('client.c', 'size_t pairing_secret_len = strlen(result) / 2;', '''/* The isolated Sunshine host uses an RSA-2048 identity: 16 secret + 256 signature bytes. */
+  if (!serein_hex_length(result, 544, 544)) { ret = GS_INVALID; goto cleanup; }
+  size_t pairing_secret_len = strlen(result) / 2;''')
+# Distinguish concurrent viewers behind the same address during PIN approval.
+client_path = target / 'client.c'
+text = client_path.read_text()
+lines = []
+for line in text.splitlines(keepends=True):
+    if 'devicename=roth' in line:
+        line = line.replace('devicename=roth', 'devicename=Serein-%s').replace('unique_id, uuid_str', 'unique_id, uuid_str, unique_id')
+    lines.append(line)
+client_path.write_text(''.join(lines))

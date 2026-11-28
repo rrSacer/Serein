@@ -5318,3 +5318,5 @@ group-add-title = Add Friends to DM
 group-add-subtitle = Choose a friend to add to this group.
 group-add-full = This group has reached the 10-person limit.
 group-add-confirm = Add Friend
+
+screen-body-gamestream-note = Native Sunshine/Moonlight screen sharing over Tailscale or LAN. Video plays inside Serein; the complete native runtime is required.

@@ -226,7 +226,12 @@ int main(int argc, char **argv) {
   SERVER_DATA server = {0};
   if (gs_init(&server, argv[1], atoi(argv[2]), argv[3], 0, true) != GS_OK) return error("Moonlight could not reach Sunshine");
   if (!server.paired) {
-    record('P', NULL, 0);
+    char identity_path[4096], identity[16];
+    snprintf(identity_path, sizeof(identity_path), "%s/uniqueid.dat", argv[3]);
+    FILE *identity_file = fopen(identity_path, "r");
+    if (!identity_file || fread(identity, 1, sizeof(identity), identity_file) != sizeof(identity)) return error("Missing Moonlight pairing identity");
+    fclose(identity_file);
+    record('P', identity, sizeof(identity));
     if (gs_pair(&server, pin) != GS_OK) return error("Moonlight/Sunshine pairing failed");
   }
   PAPP_LIST apps = NULL;

@@ -4993,3 +4993,5 @@ group-add-title = Adicionar amigos à DM
 group-add-subtitle = Escolha um amigo para adicionar a este grupo.
 group-add-full = Este grupo atingiu o limite de 10 pessoas.
 group-add-confirm = Adicionar amigo
+
+screen-body-gamestream-note = Transmissão com Sunshine/Moonlight reais via Tailscale ou rede local. O vídeo aparece dentro do Serein; requer o pacote completo com o motor de transmissão.

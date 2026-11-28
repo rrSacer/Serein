@@ -28,6 +28,7 @@ pub(crate) struct LiveShare {
 	pub height: u32,
 	pub fps: u32,
 	pub transport: ShareTransport,
+	pub native_gamestream: bool,
 }
 
 pub struct ScreenUi {
@@ -50,9 +51,10 @@ pub struct ScreenUi {
 	/// The share is running and the local picture is intentionally not updating.
 	pub preview_paused: bool,
 	pub transport: ShareTransport,
+	pub native_gamestream: bool,
 	pub bitrate: P2pBitrate,
 	pub post_to_chat: bool,
-	/// Active `serein-p2p://` invite URL when sharing directly over QUIC.
+	/// Active direct screen-sharing invitation (native GameStream or legacy QUIC).
 	pub p2p_link: Option<String>,
 	pub p2p_stats: Option<P2pShareStats>,
 	pub p2p_post_chat_requested: bool,
@@ -81,6 +83,7 @@ impl Default for ScreenUi {
 			preview: None,
 			preview_paused: false,
 			transport: ShareTransport::P2p,
+			native_gamestream: false,
 			bitrate: P2pBitrate::Auto,
 			post_to_chat: true,
 			p2p_link: None,
@@ -160,9 +163,20 @@ impl ScreenUi {
 			.is_some_and(|source| source.id.sized_after_pick())
 	}
 
+	fn resolutions(&self) -> Vec<Resolution> {
+		let (width, height, _) = self.geometry();
+		offered_resolutions(width, height, self.sized_after_pick())
+			.filter(|resolution| {
+				!(self.native_gamestream
+					&& self.transport == ShareTransport::P2p
+					&& *resolution == Resolution::Source)
+			})
+			.collect()
+	}
+
 	fn align_quality(&mut self) {
-		let (width, height, refresh) = self.geometry();
-		let offered: Vec<_> = offered_resolutions(width, height, self.sized_after_pick()).collect();
+		let (_, _, refresh) = self.geometry();
+		let offered = self.resolutions();
 		if offered.is_empty() {
 			return;
 		}
@@ -352,7 +366,7 @@ impl ScreenUi {
 			}
 		});
 		self.align_quality();
-		let (width, height, refresh) = self.geometry();
+		let (_, _, refresh) = self.geometry();
 		ui.add_space(12.0);
 		ui.label(crate::design::eyebrow(
 			ui,
@@ -362,7 +376,7 @@ impl ScreenUi {
 		ui.add_space(6.0);
 		ui.horizontal_wrapped(|ui| {
 			ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
-			for resolution in offered_resolutions(width, height, self.sized_after_pick()) {
+			for resolution in self.resolutions() {
 				let label = match resolution {
 					Resolution::Source => "screen-body-source".to_owned(),
 					Resolution::Preset { height, .. } => format!("{height}p"),
@@ -420,7 +434,9 @@ impl ScreenUi {
 		ui.add(
 			egui::Label::new(
 				egui::RichText::new(crate::i18n::translate(
-					if self.transport == ShareTransport::P2p {
+					if self.transport == ShareTransport::P2p && self.native_gamestream {
+						"screen-body-gamestream-note"
+					} else if self.transport == ShareTransport::P2p {
 						"screen-body-p2p-note"
 					} else {
 						"screen-body-quality-selection-does-not-require-nitro"

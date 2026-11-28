@@ -17,6 +17,15 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
+/// Whether this installation contains the native media runtime. Ordinary upstream
+/// packages retain the explicitly labeled legacy path until packaged with the engine.
+pub fn available() -> bool {
+	static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+	*AVAILABLE.get_or_init(|| {
+		runtime_file("moonlight/launch").is_ok() && runtime_file("sunshine/AppRun").is_ok()
+	})
+}
+
 /// Engine dispatch is explicit; old QUIC invitations remain usable as legacy sessions.
 pub fn is_gamestream_link(link: &str) -> bool {
 	url::Url::parse(link).is_ok_and(|url| {
