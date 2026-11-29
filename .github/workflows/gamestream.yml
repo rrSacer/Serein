@@ -38,7 +38,7 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo bash packaging/linux/install-build-deps.sh
-          sudo apt-get install -y libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio
+          sudo apt-get install -y libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio libpipewire-0.3-0t64 libgbm1 libopengl0 libgl1-mesa-dri libglx-mesa0 libegl1
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: rustfmt, clippy
@@ -56,9 +56,21 @@ jobs:
           cargo build --locked -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
           ln -s ../../gamestream-runtime target/debug/examples/runtime
       - name: Real Sunshine to Moonlight synthetic loopback
+        id: loopback
         run: |
+          ldd target/gamestream-runtime/sunshine/usr/bin/sunshine
           pulseaudio --start --exit-idle-time=-1
           SEREIN_SYNTHETIC_CAPTURE=1 xvfb-run -a -s '-screen 0 1280x720x24' target/debug/examples/gamestream_loopback
+      - name: Archive compiled synthetic workload for diagnosis
+        if: failure() && steps.loopback.outcome == 'failure'
+        run: tar -czf gamestream-loopback.tar.gz -C target gamestream-runtime debug/examples/gamestream_loopback debug/examples/runtime
+      - uses: actions/upload-artifact@v7.0.1
+        if: failure() && steps.loopback.outcome == 'failure'
+        with:
+          name: gamestream-loopback-diagnostics
+          path: gamestream-loopback.tar.gz
+          compression-level: 0
+          retention-days: 2
       - name: Workspace verification
         run: cargo xtask check
       - name: Build the production Serein executable

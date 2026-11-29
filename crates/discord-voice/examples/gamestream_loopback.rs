@@ -50,7 +50,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		host_tx,
 		Arc::new(|| {}),
 	));
-	let link = tokio::time::timeout(Duration::from_secs(50), async {
+	let link = match tokio::time::timeout(Duration::from_secs(50), async {
 		loop {
 			let link = host_stats.borrow().link.clone();
 			if !link.is_empty() {
@@ -62,7 +62,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 				.map_err(|_| "Sunshine host startup failed")?;
 		}
 	})
-	.await??;
+	.await?
+	{
+		Ok(link) => link,
+		Err(closed) => {
+			host.await??;
+			return Err(closed.into());
+		}
+	};
 	let frames = Arc::new(AtomicU32::new(0));
 	let count = frames.clone();
 	let sink: discord_voice::VideoSink = Arc::new(move |frame| {

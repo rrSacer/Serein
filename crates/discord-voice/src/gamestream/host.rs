@@ -7,6 +7,7 @@ use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::{
 	net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+	process::Stdio,
 	sync::Arc,
 	time::Duration,
 };
@@ -157,7 +158,13 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 	let sunshine = runtime_file("sunshine/AppRun")?;
 	let helper = runtime_file("moonlight/launch")?;
 	let directory = PrivateDirectory::new()?;
-	let mut certificate = command(&helper)
+	let diagnostics =
+		cfg!(debug_assertions) && std::env::var("SEREIN_SYNTHETIC_CAPTURE").as_deref() == Ok("1");
+	let mut certificate = command(&helper);
+	if diagnostics {
+		certificate.stderr(Stdio::inherit());
+	}
+	let mut certificate = certificate
 		.arg("--make-certificate")
 		.arg(&directory.0)
 		.spawn()
@@ -197,8 +204,9 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 		SourceId::Portal => "portal", SourceId::X11Desktop => "x11",
 		_ => return Err("This Sunshine backend currently captures through the Linux system picker or X11 desktop".into()),
 	};
+	let log_level = if diagnostics { 2 } else { 4 };
 	let config = format!(
-		"sunshine_name = Serein\nport = {base}\nbind_address = 0.0.0.0\naddress_family = ipv4\norigin_web_ui_allowed = pc\nupnp = disabled\nsystem_tray = disabled\nmin_log_level = 4\nlog_path = /dev/null\ncapture = {capture}\nkeyboard = disabled\nmouse = disabled\ncontroller = disabled\nstream_audio = {}\nfec_percentage = 20\ncredentials_file = {}\nfile_state = {}\nfile_apps = {}\npkey = {}\ncert = {}\n",
+		"sunshine_name = Serein\nport = {base}\nbind_address = 0.0.0.0\naddress_family = ipv4\norigin_web_ui_allowed = pc\nupnp = disabled\nsystem_tray = disabled\nmin_log_level = {log_level}\nlog_path = /dev/null\ncapture = {capture}\nkeyboard = disabled\nmouse = disabled\ncontroller = disabled\nstream_audio = {}\nfec_percentage = 20\ncredentials_file = {}\nfile_state = {}\nfile_apps = {}\npkey = {}\ncert = {}\n",
 		if settings.audio {
 			"enabled"
 		} else {
@@ -211,7 +219,11 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 		directory.0.join("client.pem").display()
 	);
 	let config = directory.write("sunshine.conf", config.as_bytes())?;
-	let child = command(&sunshine)
+	let mut sunshine = command(&sunshine);
+	if diagnostics {
+		sunshine.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+	}
+	let child = sunshine
 		.arg(config)
 		.env("CONFIGURATION_DIRECTORY", &directory.0)
 		.spawn()
