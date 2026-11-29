@@ -38,7 +38,11 @@ jobs:
       - name: Install native dependencies
         run: |
           sudo bash packaging/linux/install-build-deps.sh
-          sudo apt-get install -y libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio libpipewire-0.3-0t64 libgbm1 libopengl0 libgl1-mesa-dri libglx-mesa0 libegl1
+          sudo apt-get install -y \
+            libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev \
+            libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio \
+            libpipewire-0.3-0t64 libgbm1 libopengl0 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
       - uses: dtolnay/rust-toolchain@1.99.1
         with:
           components: rustfmt, clippy
