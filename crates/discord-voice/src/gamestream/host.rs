@@ -12,7 +12,6 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-	io::AsyncReadExt,
 	sync::{Mutex, Semaphore, watch},
 	task::JoinSet,
 };
@@ -102,10 +101,14 @@ impl Admin {
 		if clients.len() > p2p_stream::MAX_VIEWERS {
 			return Err("Sunshine client identity limit exceeded".into());
 		}
-		for client in clients
+		let matching: Vec<_> = clients
 			.iter()
 			.filter(|c| c.get("name").and_then(Value::as_str) == Some(name))
-		{
+			.collect();
+		if matching.len() != 1 {
+			return Err("Could not prove that the pending Sunshine identity was revoked".into());
+		}
+		for client in matching {
 			let id = client
 				.get("uuid")
 				.and_then(Value::as_str)
@@ -217,7 +220,7 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 		child,
 		_directory: directory,
 	};
-	let store = wreq::tls::CertStore::from_pem_stack(cert.as_bytes())
+	let store = wreq::tls::trust::CertStore::from_pem_stack(cert.as_bytes())
 		.map_err(|_| "Invalid private Sunshine certificate")?;
 	let client = wreq::Client::builder()
 		.no_proxy()
@@ -321,7 +324,14 @@ async fn serve(
 		}
 		pairing.map_err(|_| "Sunshine pairing timed out")??;
 		drop(admin);
-		write_blob(&mut send, b"paired").await?;
+		write_blob(&mut send, b"approved").await?;
+		let ready = tokio::time::timeout(Duration::from_secs(25), read_blob(&mut recv, 5))
+			.await
+			.map_err(|_| "Moonlight did not finish cryptographic pairing")??;
+		if ready != b"ready" {
+			return Err("Invalid Moonlight pairing completion".into());
+		}
+		write_blob(&mut send, b"ready").await?;
 		let mut byte = [0];
 		let _ = recv.read(&mut byte).await;
 		Ok(())

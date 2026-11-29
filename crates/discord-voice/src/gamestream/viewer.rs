@@ -38,6 +38,8 @@ async fn record<R: AsyncRead + Unpin>(reader: &mut R) -> Result<(u8, Vec<u8>), S
 		b'V' => MAX_PICTURE,
 		b'A' => MAX_AUDIO,
 		b'P' => 16,
+		b'R' => 0,
+		b'T' => 8,
 		b'E' => 1024,
 		_ => return Err("Unknown Moonlight IPC message".into()),
 	};
@@ -175,6 +177,7 @@ pub async fn run_viewer(
 		s.status = "Pairing with the private Sunshine host…".into();
 	});
 	(wake)();
+	let mut approved = false;
 	let mut paired = false;
 	let mut seen = 0u32;
 	let mut since = Instant::now();
@@ -185,7 +188,7 @@ pub async fn run_viewer(
 			record = tokio::time::timeout(Duration::from_secs(35), record(&mut output)) => record.map_err(|_| "Moonlight stopped delivering media")??,
 		};
 		match tag {
-			b'P' if !paired => {
+			b'P' if !approved => {
 				if bytes.len() != 16 || !bytes.iter().all(u8::is_ascii_hexdigit) {
 					return Err("Invalid Moonlight pairing identity".into());
 				}
@@ -198,8 +201,21 @@ pub async fn run_viewer(
 				)
 				.await
 				.map_err(|_| "Sunshine pairing approval timed out")??;
-				if reply != b"paired" {
+				if reply != b"approved" {
 					return Err("Sunshine pairing was rejected".into());
+				}
+				approved = true;
+			}
+			b'R' if approved && !paired => {
+				write_blob(&mut send, b"ready").await?;
+				let reply = tokio::time::timeout(
+					Duration::from_secs(10),
+					read_blob(&mut recv, MAX_CONTROL),
+				)
+				.await
+				.map_err(|_| "Sunshine pairing completion timed out")??;
+				if reply != b"ready" {
+					return Err("Sunshine pairing did not complete".into());
 				}
 				paired = true;
 				stats.send_modify(|s| {
@@ -223,9 +239,7 @@ pub async fn run_viewer(
 							s.fps =
 								(f64::from(seen) / since.elapsed().as_secs_f64()).round() as u32;
 						}
-						s.rtt_ms = conn.rtt().as_millis().min(u128::from(u32::MAX)) as u32;
-						// Actual media bitrate is measured by Moonlight, never inferred from IPC plane bytes.
-						s.bitrate_kbps = 0;
+						// Media rate and RTT arrive from the actual Moonlight receiver's T records.
 					});
 					seen = 0;
 					since = Instant::now();
@@ -236,6 +250,16 @@ pub async fn run_viewer(
 					presentation: None,
 					picture,
 				});
+			}
+			b'T' => {
+				if bytes.len() != 8 {
+					return Err("Invalid Moonlight statistics message".into());
+				}
+				stats.send_modify(|s| {
+					s.bitrate_kbps = u32::from_be_bytes(bytes[..4].try_into().unwrap());
+					s.rtt_ms = u32::from_be_bytes(bytes[4..].try_into().unwrap());
+				});
+				(wake)();
 			}
 			b'A' if has_audio => {
 				if bytes.len() % 8 != 0 {

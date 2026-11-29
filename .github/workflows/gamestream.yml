@@ -1,9 +1,9 @@
 name: Native Sunshine Moonlight
 on:
   push:
-    branches: [feat/native-gamestream-panel]
+    branches: [main, feat/native-gamestream-panel]
   pull_request:
-    paths: ['native/gamestream/**', 'packaging/gamestream/**', 'crates/discord-voice/src/gamestream/**', '.github/workflows/gamestream.yml']
+    paths: ['native/gamestream/**', 'packaging/gamestream/**', 'crates/discord-voice/src/gamestream/**', 'crates/discord-voice/examples/gamestream_loopback.rs', 'apps/desktop/src/screen.rs', 'apps/desktop/src/watch.rs', 'crates/ui/src/screen.rs', 'Cargo.toml', 'Cargo.lock', 'install.sh', '.github/workflows/gamestream.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,52 +26,34 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
-      - name: Build the real Moonlight core and its in-panel adapter
-        run: |
-          cmake -S native/gamestream -B target/moonlight -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build target/moonlight --parallel 2
-          ctest --test-dir target/moonlight --output-on-failure
-      - name: Bundle the pinned official Sunshine runtime
-        run: |
-          curl -fL --retry 2 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine_2026.914.233613_x86_64.AppImage' -o target/sunshine.AppImage
-          printf '%s  %s\n' '6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846' 'target/sunshine.AppImage' | sha256sum -c -
-          chmod +x target/sunshine.AppImage
-          mkdir -p target/gamestream-runtime
-          (cd target/gamestream-runtime && ../sunshine.AppImage --appimage-extract >/dev/null)
-          mv target/gamestream-runtime/squashfs-root target/gamestream-runtime/sunshine
-          python3 packaging/gamestream/bundle.py target/moonlight/serein-moonlight target/gamestream-runtime
+      - name: Build and bundle the real Sunshine/Moonlight runtime
+        run: bash packaging/gamestream/build-runtime.sh
       - name: Format, checks and focused regression tests
         run: |
           cargo fmt --all -- --check
           cargo test --locked -p discord-voice -p platform --features winit/x11,winit/wayland --lib gamestream
           cargo clippy --locked -p discord-voice -p serein --all-targets -- -D warnings
-      - name: Build the Serein package and synthetic loopback workload
+      - name: Build the synthetic loopback workload
         run: |
-          cargo build --locked --release -p serein --bin serein
-          cargo build --locked --release -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
-          cp -a target/gamestream-runtime target/release/examples/runtime
+          cargo build --locked -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
+          cp -a target/gamestream-runtime target/debug/examples/runtime
       - name: Real Sunshine to Moonlight synthetic loopback
         run: |
           pulseaudio --start --exit-idle-time=-1
-          SEREIN_SYNTHETIC_CAPTURE=1 xvfb-run -a -s '-screen 0 1280x720x24' target/release/examples/gamestream_loopback
+          SEREIN_SYNTHETIC_CAPTURE=1 xvfb-run -a -s '-screen 0 1280x720x24' target/debug/examples/gamestream_loopback
+      - name: Workspace verification
+        run: cargo xtask check
+      - name: Build the production Serein executable
+        run: cargo build --locked --release -p serein --bin serein --no-default-features
       - name: Package complete runtime and corresponding Moonlight source
-        if: always()
         run: |
           mkdir -p dist/serein-linux-x86_64-p2p/runtime
           if test -f target/release/serein; then cp target/release/serein dist/serein-linux-x86_64-p2p/; fi
           if test -d target/gamestream-runtime; then cp -a target/gamestream-runtime/. dist/serein-linux-x86_64-p2p/runtime/; fi
           cp install.sh README.md packaging/p2p/serein-p2p.png dist/serein-linux-x86_64-p2p/
-          mkdir -p dist/serein-linux-x86_64-p2p/runtime/source
-          cp -a native/gamestream dist/serein-linux-x86_64-p2p/runtime/source/adapter
-          for source in moonlight-src embedded-src; do
-            if test -d target/moonlight/_deps/$source; then
-              tar --exclude='.git' -czf "dist/serein-linux-x86_64-p2p/runtime/source/$source.tar.gz" -C target/moonlight/_deps "$source"
-            fi
-          done
           tar -czf dist/serein-linux-x86_64-p2p.tar.gz -C dist serein-linux-x86_64-p2p
           sha256sum dist/serein-linux-x86_64-p2p.tar.gz > dist/serein-linux-x86_64-p2p.tar.gz.sha256
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: serein-native-gamestream-linux
           path: dist/

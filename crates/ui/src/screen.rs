@@ -448,12 +448,18 @@ impl ScreenUi {
 			.wrap(),
 		);
 		ui.add_space(10.0);
-		crate::design::switch(
-			ui,
-			"screen-body-show-cursor",
-			Some("screen-body-include-the-pointer-in-the-shared-video"),
-			&mut self.cursor,
-		);
+		let native = self.native_gamestream && self.transport == ShareTransport::P2p;
+		if native {
+			self.cursor = true;
+		}
+		ui.add_enabled_ui(!native, |ui| {
+			crate::design::switch(
+				ui,
+				"screen-body-show-cursor",
+				Some("screen-body-include-the-pointer-in-the-shared-video"),
+				&mut self.cursor,
+			);
+		});
 		if self.supported {
 			ui.add_space(6.0);
 			crate::design::switch(

@@ -55,7 +55,7 @@ A branch `feat/native-gamestream-panel` integra o **Sunshine real** para captura
 - O bitrate automático segue a fórmula do Moonlight; o orçamento de FEC é tratado pelo protocolo nativo. A taxa selecionada é por espectador.
 - As compilações e o teste de captura em tela virtual são executados no GitHub Actions.
 
-A integração inicial negocia H.264 SDR. A apresentação usa o renderizador do Serein e inclui cópia das superfícies de GPU para os planos de vídeo; equivalência de latência, FPS e qualidade com o Moonlight original ainda precisa ser medida em duas máquinas físicas. Detalhes, fontes fixadas e limitações: [native/gamestream/README.md](native/gamestream/README.md).
+A integração oferece H.264 SDR com fallback por software e anuncia HEVC/AV1 SDR quando a GPU consegue decodificar uma amostra de teste. A apresentação usa o renderizador do Serein e inclui cópia das superfícies de GPU para os planos de vídeo; equivalência de latência, FPS e qualidade com o Moonlight original ainda precisa ser medida em duas máquinas físicas. Detalhes, fontes fixadas e limitações: [native/gamestream/README.md](native/gamestream/README.md).
 
 **O release publicado `v0.2.0` ainda usa o transporte QUIC anterior.** Ele não contém esta nova integração. O comando abaixo instala o release publicado; os pacotes de desenvolvimento estão nos artefatos do workflow **Native Sunshine Moonlight**. Convites QUIC antigos continuam identificados como sessões legadas.
 

@@ -3,13 +3,13 @@ name: Release Serein P2P
 on:
   push:
     tags:
-      - 'v*p2p*'
+      - 'v0.*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (ex: v1.0.0-p2p.2)'
+        description: 'Release tag (ex: v0.3.0)'
         required: true
-        default: 'v1.0.0-p2p.2'
+        default: 'v0.3.0'
 
 permissions:
   contents: write
@@ -24,7 +24,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install system dependencies
-        run: sudo bash packaging/linux/install-build-deps.sh
+        run: |
+          sudo bash packaging/linux/install-build-deps.sh
+          sudo apt-get install -y libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev libexpat1-dev uuid-dev ninja-build ffmpeg
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.99.1
@@ -32,8 +34,11 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Build native Sunshine/Moonlight runtime
+        run: bash packaging/gamestream/build-runtime.sh
+
       - name: Build release binary
-        run: cargo build --release -p serein --bin serein
+        run: cargo build --locked --release -p serein --bin serein --no-default-features
 
       - name: Package Linux release archive
         run: |
@@ -46,6 +51,7 @@ jobs:
           chmod +x "$PKG_NAME/install.sh"
           cp packaging/p2p/serein-p2p.png "$PKG_NAME/serein-p2p.png"
           cp README.md "$PKG_NAME/README.md"
+          cp -a target/gamestream-runtime "$PKG_NAME/runtime"
           cp LICENSE-MIT "$PKG_NAME/LICENSE-MIT" 2>/dev/null || true
           cp LICENSE-APACHE "$PKG_NAME/LICENSE-APACHE" 2>/dev/null || true
 
@@ -60,9 +66,9 @@ jobs:
           draft: false
           prerelease: false
           body: |
-            ## Serein P2P — Transmissão de Tela Direta (QUIC / Tailscale / LAN)
+            ## Serein — Sunshine/Moonlight dentro do painel
 
-            Esta versão customizada do Serein traz sincronia com o upstream, correções de captura no Linux, transporte estilo **Sunshine/Moonlight** (BBR, PMTUD, FEC Reed-Solomon Cauchy GF(2⁸), VBR/High Profile), **Auto-Bitrate do Moonlight** até 150 Mbps e **suporte completo sem codec de hardware**.
+            Transmissão direta com o Sunshine e o Moonlight Streaming Core reais, com reprodução dentro do painel do Serein. Inclui os componentes nativos, bitrate automático e fallback por software. Qualidade e FPS dependem do hardware e da rede; veja as limitações em `native/gamestream/README.md`.
 
             ### 🚀 Instalação Rápida no Linux (x86_64)
 

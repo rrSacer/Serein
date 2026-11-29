@@ -3,7 +3,7 @@
 This directory builds a separate GPL-3.0-or-later process, `serein-moonlight`.
 It links the **actual moonlight-common-c** Streaming Core, uses **Moonlight Embedded's
 libgamestream** for NvHTTP launch/pairing, and **FFmpeg** for low-delay H.264 decoding
-with hardware probing and software fallback. It does not create a player window.
+with hardware probing and software fallback, plus HEVC/AV1 on validated hardware. It does not create a player window.
 Serein uploads its decoded NV12/I420 planes to the existing wgpu video renderer in the call panel.
 
 The Sunshine host is the official `v2026.914.233613` Linux x86_64 AppImage,
@@ -37,8 +37,8 @@ private files have mode 0600. Keyboard/mouse/controller input and UPnP are disab
 The local admin API accepts loopback clients only. The server certificate reaches the
 receiver over the pinned invitation channel, and NvHTTP HTTPS trusts that certificate.
 The helper is killed when watching ends. The private host process is killed and its
-state is deleted when sharing ends. Old QUIC invitations remain a separately identified
-legacy path; missing native components produce an explicit installation error.
+state is deleted when sharing ends. Leaving a viewer lease disables its paired certificate, terminates that native session and removes the identity. Cleanup failure stops the host rather than retaining access. Old QUIC invitations remain a separately identified
+legacy path. Ordinary packages without the native runtime retain that explicitly labeled legacy path; opening a native invitation without its receiver produces an installation error.
 
 The helper output is bounded: one latest decoded picture, eight stereo audio packets,
 4K SDR pictures and at most 6 MiB per compressed frame. The Rust reader validates every
@@ -48,14 +48,13 @@ and stream volume. Helpers do not access a microphone.
 
 ## Current limits and acceptance
 
-This adapter currently negotiates **H.264 SDR**. HEVC/AV1, HDR and 4:4:4 are not advertised.
+The adapter always supports **H.264 SDR** with software fallback. It advertises HEVC/AV1 SDR only after successfully decoding a generated 720p keyframe on a hardware surface; mere driver/context creation is insufficient. HDR and 4:4:4 are not advertised.
 FFmpeg hardware decoding currently downloads a decoded surface into system memory;
 Serein then uploads its native YUV planes. This avoids recompression but is **not** the
 same GPU presentation path as Moonlight Qt and is **not zero copy**. Preserving or
 improving latency must be demonstrated by measurements on the target machines.
 
-The Linux host offers the system capture picker or full X11 desktop. Sunshine controls
-capture and cursor handling. A separate local preview is not generated. Sunshine chooses
+The Linux host offers monitor selection through the system picker or the full X11 desktop. The pinned Sunshine portal captures monitors with the cursor included; per-window capture and hiding the cursor are unavailable in this native path. Output resolutions are explicit: the old unknown-size `Source` bound is not advertised as an actual 4K source. A separate local preview is not generated. Sunshine chooses
 its encoder, including its software fallback. High resolution/FPS on CPUs without codecs
 must be measured rather than promised. Additional viewers consume host bandwidth and
 may require additional encoder resources; a selected bitrate is per viewer.

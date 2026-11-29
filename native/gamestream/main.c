@@ -35,6 +35,9 @@ static Message latest_video, audio_queue[8];
 static unsigned audio_head, audio_count;
 static atomic_bool ended;
 static atomic_int failure;
+static volatile sig_atomic_t interrupted;
+static atomic_uint_fast64_t encoded_bytes;
+static uint64_t micros(void);
 static int output;
 static AVCodecContext *decoder;
 static AVBufferRef *hw_device;
@@ -68,6 +71,7 @@ static void enqueue(Message message) {
 }
 static void *writer(void *unused) {
   (void)unused;
+  uint64_t stats_at = micros(), stats_bytes = 0;
   while (!atomic_load(&ended)) {
     pthread_mutex_lock(&lock);
     while (!audio_count && !latest_video.data && !atomic_load(&ended)) pthread_cond_wait(&available, &lock);
@@ -79,6 +83,16 @@ static void *writer(void *unused) {
       int failed = record(message.kind, message.data, message.size);
       free(message.data);
       if (failed) { atomic_store(&ended, true); break; }
+      uint64_t now = micros();
+      if (now - stats_at >= 1000000) {
+        uint64_t bytes = atomic_load(&encoded_bytes);
+        uint32_t rtt = 0, variance = 0; LiGetEstimatedRttInfo(&rtt, &variance);
+        unsigned char stats[8];
+        be32(stats, (uint32_t)((bytes - stats_bytes) * 8000 / (now - stats_at)));
+        be32(stats + 4, rtt);
+        if (record('T', stats, sizeof(stats))) { atomic_store(&ended, true); break; }
+        stats_at = now; stats_bytes = bytes;
+      }
     }
   }
   return NULL;
@@ -96,7 +110,7 @@ static int setup_video(int format, int width, int height, int fps, void *context
   if (width <= 0 || width > 3840 || height <= 0 || height > 2160) return -1;
   enum AVCodecID id = format & VIDEO_FORMAT_MASK_AV1 ? AV_CODEC_ID_AV1 :
                        format & VIDEO_FORMAT_MASK_H265 ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264;
-  const AVCodec *codec = avcodec_find_decoder(id);
+  const AVCodec *codec = id == AV_CODEC_ID_AV1 ? avcodec_find_decoder_by_name("av1") : avcodec_find_decoder(id);
   if (!codec) return -1;
   /* Probe the codec's actual FFmpeg hardware configurations, then fall back to CPU.
    * Download is currently needed to hand planes to Serein's wgpu upload path.
@@ -115,6 +129,8 @@ static int setup_video(int format, int width, int height, int fps, void *context
     cleanup_video();
   }
   hw_format = AV_PIX_FMT_NONE;
+  codec = avcodec_find_decoder(id);
+  if (!codec) return -1;
   decoder = avcodec_alloc_context3(codec);
   if (!decoder) return -1;
   decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
@@ -167,6 +183,7 @@ static int submit(PDECODE_UNIT unit) {
     memcpy(packet->data + at, p->data, p->length); at += p->length;
   }
   uint64_t started = micros();
+  if (at == unit->fullLength) atomic_fetch_add(&encoded_bytes, unit->fullLength);
   int result = at == unit->fullLength ? avcodec_send_packet(decoder, packet) : AVERROR_INVALIDDATA;
   av_packet_free(&packet);
   if (result >= 0) {
@@ -180,12 +197,37 @@ static int submit(PDECODE_UNIT unit) {
   if (hw_device) {
     /* A device can open but not support the negotiated profile. Retry this codec
        in software on the next IDR instead of repeatedly failing a GPU surface. */
-    const AVCodec *codec = decoder->codec;
+    const AVCodec *codec = avcodec_find_decoder(decoder->codec_id);
     cleanup_video(); hw_format = AV_PIX_FMT_NONE;
     decoder = avcodec_alloc_context3(codec);
     if (decoder) { decoder->flags |= AV_CODEC_FLAG_LOW_DELAY; decoder->thread_count = 4; decoder->thread_type = FF_THREAD_SLICE; avcodec_open2(decoder, codec, NULL); }
   } else if (decoder) avcodec_flush_buffers(decoder);
   return DR_NEED_IDR;
+}
+/* Advertise optional codecs only after decoding an actual sample on a hardware
+ * surface, like Moonlight's decoder probing. Codec/context creation alone does
+ * not establish that this GPU can decode HEVC or AV1. H.264 always has CPU fallback. */
+static bool probe_hardware(const char *executable, const char *name, int format) {
+  char path[4096];
+  const char *slash = strrchr(executable, '/');
+  if (!slash || slash - executable > 3000) return false;
+  snprintf(path, sizeof(path), "%.*s/probes/%s", (int)(slash - executable), executable, name);
+  FILE *sample = fopen(path, "rb"); if (!sample) return false;
+  unsigned char bytes[65536]; size_t length = fread(bytes, 1, sizeof(bytes), sample);
+  bool oversized = fgetc(sample) != EOF; fclose(sample);
+  if (oversized || !length || setup_video(format, 1280, 720, 60, NULL, 0) != 0) { cleanup_video(); return false; }
+  AVPacket *packet = av_packet_alloc(); AVFrame *frame = av_frame_alloc();
+  bool supported = false;
+  if (packet && frame && hw_device && av_new_packet(packet, length) == 0) {
+    memcpy(packet->data, bytes, length);
+    if (avcodec_send_packet(decoder, packet) == 0) {
+      int result = avcodec_receive_frame(decoder, frame);
+      if (result == AVERROR(EAGAIN)) { avcodec_send_packet(decoder, NULL); result = avcodec_receive_frame(decoder, frame); }
+      supported = result == 0 && frame->format == hw_format;
+    }
+  }
+  av_packet_free(&packet); av_frame_free(&frame); cleanup_video(); hw_format = AV_PIX_FMT_NONE;
+  return supported;
 }
 static int audio_init(int config, const POPUS_MULTISTREAM_CONFIGURATION info, void *ctx, int flags) {
   (void)config; (void)ctx; (void)flags;
@@ -202,9 +244,15 @@ static void audio_decode(char *data, int length) {
   enqueue((Message){(unsigned char *)pcm, frames * 2 * sizeof(float), 'A'});
 }
 static void audio_cleanup(void) { if (opus) opus_multistream_decoder_destroy(opus); opus = NULL; }
-static void terminated(int code) { atomic_store(&failure, code); atomic_store(&ended, true); pthread_cond_signal(&available); }
+static void stop_writer(void) {
+  pthread_mutex_lock(&lock);
+  atomic_store(&ended, true);
+  pthread_cond_broadcast(&available);
+  pthread_mutex_unlock(&lock);
+}
+static void terminated(int code) { atomic_store(&failure, code); stop_writer(); }
 static void quiet(const char *format, ...) { (void)format; }
-static void handle_signal(int sig) { (void)sig; atomic_store(&ended, true); }
+static void handle_signal(int sig) { (void)sig; interrupted = 1; }
 int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "--make-certificate") == 0) {
     umask(0077);
@@ -234,6 +282,7 @@ int main(int argc, char **argv) {
     record('P', identity, sizeof(identity));
     if (gs_pair(&server, pin) != GS_OK) return error("Moonlight/Sunshine pairing failed");
   }
+  record('R', NULL, 0); /* Cryptographic pairing, not merely PIN approval, completed. */
   PAPP_LIST apps = NULL;
   if (gs_applist(&server, &apps) != GS_OK || !apps) return error("Sunshine did not advertise a desktop");
   int app = apps->id;
@@ -242,6 +291,8 @@ int main(int argc, char **argv) {
   config.width = atoi(argv[4]); config.height = atoi(argv[5]); config.fps = atoi(argv[6]); config.bitrate = atoi(argv[7]);
   if (config.width <= 0 || config.width > 3840 || config.height <= 0 || config.height > 2160 || config.fps < 15 || config.fps > 165 || config.bitrate < 250 || config.bitrate > 150000) return error("Invalid negotiated stream settings");
   config.supportedVideoFormats = VIDEO_FORMAT_H264;
+  if (probe_hardware(argv[0], "hevc.bin", VIDEO_FORMAT_H265)) config.supportedVideoFormats |= VIDEO_FORMAT_H265;
+  if (probe_hardware(argv[0], "av1.bin", VIDEO_FORMAT_AV1_MAIN8)) config.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN8;
   config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
   config.packetSize = 1024; config.streamingRemotely = STREAM_CFG_REMOTE;
   config.clientRefreshRateX100 = config.fps * 100; config.colorSpace = COLORSPACE_REC_709;
@@ -258,14 +309,15 @@ int main(int argc, char **argv) {
   if (pthread_create(&output_thread, NULL, writer, NULL)) return error("Could not start Moonlight output worker");
   int result = LiStartConnection(&server.serverInfo, &config, &listener, &video, &audio, NULL, 0, NULL, 0);
   if (result == 0) {
-    while (!atomic_load(&ended)) {
+    while (!atomic_load(&ended) && !interrupted) {
       struct pollfd input = {STDIN_FILENO, POLLIN | POLLHUP, 0};
       if (poll(&input, 1, 100) > 0) { char command; if (read(STDIN_FILENO, &command, 1) <= 0 || command == 'Q') break; }
     }
   }
-  LiStopConnection(); atomic_store(&ended, true); pthread_cond_signal(&available);
-  /* Closing the parent pipe interrupts a stalled writer; the parent also owns process lifetime. */
+  stop_writer();
+  /* Do not query native RTT while LiStopConnection tears down its control channel. */
   pthread_join(output_thread, NULL);
+  LiStopConnection();
   free(latest_video.data);
   for (unsigned i = 0; i < audio_count; i++) free(audio_queue[(audio_head + i) % 8].data);
   return result || atomic_load(&failure) ? 1 : 0;
