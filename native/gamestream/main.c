@@ -303,6 +303,7 @@ int main(int argc, char **argv) {
   video.capabilities = CAPABILITY_SLICES_PER_FRAME(4);
   AUDIO_RENDERER_CALLBACKS audio; LiInitializeAudioCallbacks(&audio);
   audio.init = audio_init; audio.decodeAndPlaySample = audio_decode; audio.cleanup = audio_cleanup;
+  audio.capabilities = CAPABILITY_DIRECT_SUBMIT | CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION;
   CONNECTION_LISTENER_CALLBACKS listener; LiInitializeConnectionCallbacks(&listener);
   listener.connectionTerminated = terminated; listener.logMessage = quiet;
   pthread_t output_thread;

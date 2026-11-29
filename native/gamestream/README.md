@@ -56,7 +56,7 @@ improving latency must be demonstrated by measurements on the target machines.
 
 The Linux host offers monitor selection through the system picker or the full X11 desktop. The pinned Sunshine portal captures monitors with the cursor included; per-window capture and hiding the cursor are unavailable in this native path. Output resolutions are explicit: the old unknown-size `Source` bound is not advertised as an actual 4K source. A separate local preview is not generated. Sunshine chooses
 its encoder, including its software fallback. High resolution/FPS on CPUs without codecs
-must be measured rather than promised. Additional viewers consume host bandwidth and
+must be measured rather than promised. System audio captures the selected system output, which may also contain call playback when both use that output. Additional viewers consume host bandwidth and
 may require additional encoder resources; a selected bitrate is per viewer.
 
 CI builds this adapter and the Rust client, runs bounded-envelope tests, and exercises

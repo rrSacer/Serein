@@ -136,7 +136,7 @@ pub async fn run_viewer(
 		.stdout
 		.take()
 		.ok_or("Missing Moonlight picture channel")?;
-	let mut process = Process {
+	let _process = Process {
 		child,
 		_directory: directory,
 	};
@@ -184,7 +184,6 @@ pub async fn run_viewer(
 	loop {
 		let (tag, bytes) = tokio::select! {
 			_ = conn.closed() => return Err("The Sunshine sharing session ended".into()),
-			status = process.child.wait() => { let _ = status; return Err("The Moonlight receiver stopped; check video decoder and graphics support".into()); }
 			record = tokio::time::timeout(Duration::from_secs(35), record(&mut output)) => record.map_err(|_| "Moonlight stopped delivering media")??,
 		};
 		match tag {
@@ -266,8 +265,10 @@ pub async fn run_viewer(
 					return Err("Invalid Moonlight stereo sample block".into());
 				}
 				let samples = bytes
-					.chunks_exact(4)
-					.map(|p| f32::from_le_bytes(p.try_into().unwrap()))
+					.as_chunks::<4>()
+					.0
+					.iter()
+					.map(|p| f32::from_le_bytes(*p))
 					.map(|v| {
 						if v.is_finite() {
 							v.clamp(-1.0, 1.0)

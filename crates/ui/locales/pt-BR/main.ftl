@@ -2316,7 +2316,7 @@ screen-body-transport-discord = Discord
 # Context: body
 screen-body-bitrate = Taxa de bits
 # Context: body
-screen-body-p2p-note = Transmissão P2P legada via QUIC. Instale o pacote nativo completo para usar o motor real do Sunshine/Moonlight.
+screen-body-p2p-note = Transmissão legada via QUIC. A integração real com Sunshine/Moonlight está no pacote Linux nativo completo.
 # Context: body
 screen-body-post-p2p-invite = Enviar convite no chat da call
 # Context: body

@@ -28,7 +28,6 @@ pub(crate) struct LiveShare {
 	pub height: u32,
 	pub fps: u32,
 	pub transport: ShareTransport,
-	pub native_gamestream: bool,
 }
 
 pub struct ScreenUi {

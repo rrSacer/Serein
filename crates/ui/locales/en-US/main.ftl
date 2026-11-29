@@ -2400,7 +2400,7 @@ screen-body-transport-discord = Discord
 # Context: body
 screen-body-bitrate = Bitrate
 # Context: body
-screen-body-p2p-note = Legacy direct QUIC streaming. Install the complete native package to use the real Sunshine/Moonlight engine.
+screen-body-p2p-note = Legacy QUIC streaming. The real Sunshine/Moonlight integration is included in the complete Linux native package.
 # Context: body
 screen-body-post-p2p-invite = Send invite in call chat
 # Context: body
