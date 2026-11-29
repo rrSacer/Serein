@@ -54,7 +54,7 @@ jobs:
       - name: Build the synthetic loopback workload
         run: |
           cargo build --locked -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
-          ln -s ../../gamestream-runtime target/debug/examples/runtime
+          ln -sfnT ../../gamestream-runtime target/debug/examples/runtime
       - name: Real Sunshine to Moonlight synthetic loopback
         id: loopback
         run: |

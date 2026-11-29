@@ -7,9 +7,13 @@ ctest --test-dir target/moonlight --output-on-failure
 curl -fL --retry 2 'https://github.com/SunshineStream/Sunshine/releases/download/v2026.914.233613/Sunshine_2026.914.233613_x86_64.AppImage' -o target/sunshine.AppImage
 printf '%s  %s\n' '6f80297a853bcf8cda114ff131b5c0a8c9a4d96a2a9c3dee1f04c39c54206846' 'target/sunshine.AppImage' | sha256sum -c -
 chmod +x target/sunshine.AppImage
+# Cargo's CI cache can restore this tree with the native executables filtered out.
+# Rebuild it from the verified AppImage so extraction never nests in a stale copy.
+rm -rf -- target/gamestream-runtime
 mkdir -p target/gamestream-runtime
 (cd target/gamestream-runtime && ../sunshine.AppImage --appimage-extract >/dev/null)
-mv target/gamestream-runtime/squashfs-root target/gamestream-runtime/sunshine
+mv -T target/gamestream-runtime/squashfs-root target/gamestream-runtime/sunshine
+test -x target/gamestream-runtime/sunshine/usr/bin/sunshine
 python3 packaging/gamestream/bundle.py target/moonlight/serein-moonlight target/gamestream-runtime
 mkdir -p target/gamestream-runtime/moonlight/probes
 # These tiny generated 720p keyframes probe the actual decoder/device/profile.
