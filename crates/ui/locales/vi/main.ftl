@@ -2406,7 +2406,9 @@ screen-body-transport-discord = Discord
 # Context: body
 screen-body-bitrate = Tốc độ bit
 # Context: body
-screen-body-p2p-note = Luồng QUIC trực tiếp không qua máy chủ Discord. Hoạt động qua Tailscale hoặc LAN.
+screen-body-p2p-note = Phát trực tiếp qua QUIC theo phương thức cũ. Gói Linux đầy đủ có tích hợp Sunshine/Moonlight.
+# Context: body
+screen-body-gamestream-note = Xem Sunshine/Moonlight ngay trong Serein qua Tailscale hoặc mạng LAN. Chia sẻ một màn hình cùng con trỏ. Hãy chọn độ phân giải đầu ra.
 # Context: body
 screen-body-post-p2p-invite = Gửi lời mời vào trò chuyện cuộc gọi
 # Context: body
