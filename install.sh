@@ -18,6 +18,9 @@ ARCH="$(uname -m)"
 
 TMP_DIR=""
 cleanup() {
+  if [[ -n "${RUNTIME_STAGE:-}" && -d "$RUNTIME_STAGE" ]]; then
+    rm -rf -- "$RUNTIME_STAGE"
+  fi
   if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
     rm -rf "$TMP_DIR"
   fi
@@ -75,16 +78,32 @@ ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/1024x1024/apps"
 
 mkdir -p "$APP_DIR" "$BIN_DIR" "$APP_ENTRY_DIR" "$ICON_DIR"
 
-# Instala o executável atomicamente (evita erro se uma instância estiver aberta)
-install -m 0755 "$BIN" "$APP_DIR/serein.tmp"
-mv -f "$APP_DIR/serein.tmp" "$APP_DIR/serein"
-
-# The native media engine is part of the complete package, alongside the Rust executable.
+# Stage the complete engine before replacing anything in the active installation.
+# Replacing a directory keeps old mapped library inodes intact during an update.
+RUNTIME_STAGE=""
+RUNTIME_OLD=""
 if [[ -d "$ROOT/runtime" ]]; then
   command -v cp >/dev/null || die "o comando cp é necessário para instalar o motor de transmissão"
-  mkdir -p "$APP_DIR/runtime"
-  cp -a "$ROOT/runtime/." "$APP_DIR/runtime/"
+  RUNTIME_STAGE="$(mktemp -d "$APP_DIR/.runtime-new.XXXXXX")"
+  cp -a "$ROOT/runtime/." "$RUNTIME_STAGE/"
 fi
+
+# Instala o executável atomicamente (evita erro se uma instância estiver aberta)
+install -m 0755 "$BIN" "$APP_DIR/serein.tmp"
+if [[ -n "$RUNTIME_STAGE" ]]; then
+  if [[ -e "$APP_DIR/runtime" ]]; then
+    RUNTIME_OLD="$(mktemp -d "$APP_DIR/.runtime-old.XXXXXX")"
+    rmdir "$RUNTIME_OLD"
+    mv "$APP_DIR/runtime" "$RUNTIME_OLD"
+  fi
+  if ! mv "$RUNTIME_STAGE" "$APP_DIR/runtime"; then
+    [[ -z "$RUNTIME_OLD" ]] || mv "$RUNTIME_OLD" "$APP_DIR/runtime"
+    die "não foi possível atualizar o motor de transmissão"
+  fi
+  RUNTIME_STAGE=""
+fi
+mv -f "$APP_DIR/serein.tmp" "$APP_DIR/serein"
+[[ -z "$RUNTIME_OLD" ]] || rm -rf -- "$RUNTIME_OLD"
 
 # Cria link simbólico serein-p2p sem afetar o comando serein existente
 ln -sfn "$APP_DIR/serein" "$BIN_DIR/serein-p2p"

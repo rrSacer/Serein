@@ -27,6 +27,19 @@ replace('http.c', 'curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);', '''cons
   if (!server_cert) return GS_FAILED;
   curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
   curl_easy_setopt(curl, CURLOPT_CAINFO, server_cert);
+  /* Explicit SPKI pin also excludes any libcurl default CA directory. */
+  FILE *trusted_file = fopen(server_cert, "r");
+  X509 *trusted_cert = trusted_file ? PEM_read_X509(trusted_file, NULL, NULL, NULL) : NULL;
+  if (trusted_file) fclose(trusted_file);
+  EVP_PKEY *trusted_key = trusted_cert ? X509_get_pubkey(trusted_cert) : NULL;
+  unsigned char *spki = NULL;
+  int spki_length = trusted_key ? i2d_PUBKEY(trusted_key, &spki) : 0;
+  if (spki_length <= 0) { EVP_PKEY_free(trusted_key); X509_free(trusted_cert); return GS_FAILED; }
+  unsigned char hash[SHA256_DIGEST_LENGTH]; SHA256(spki, spki_length, hash);
+  static char pin[64] = "sha256//";
+  EVP_EncodeBlock((unsigned char *)pin + 8, hash, sizeof(hash));
+  OPENSSL_free(spki); EVP_PKEY_free(trusted_key); X509_free(trusted_cert);
+  curl_easy_setopt(curl, CURLOPT_PINNEDPUBLICKEY, pin);
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
@@ -37,7 +50,7 @@ replace('http.c', 'mem->memory = realloc(mem->memory, mem->size + realsize + 1);
   char *grown = realloc(mem->memory, mem->size + realsize + 1);
   if (!grown) return 0;
   mem->memory = grown;''')
-replace('http.c', '#include <stdbool.h>', '#include <stdbool.h>\n#include <stdint.h>')
+replace('http.c', '#include <stdbool.h>', '#include <stdbool.h>\n#include <stdint.h>\n#include <openssl/pem.h>\n#include <openssl/sha.h>')
 # Sunshine's SHA-256 challenge is exactly 32 hash bytes + 16 challenge bytes.
 # Reject odd, short, oversized and non-hex input before decoding any HTTP field.
 replace('client.c', '#include "limits.h"', '#include "limits.h"\n#include "bounds.h"')

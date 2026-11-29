@@ -31,6 +31,7 @@ jobs:
       - name: Format, checks and focused regression tests
         run: |
           cargo fmt --all -- --check
+          python3 packaging/gamestream/test_install.py
           cargo test --locked -p discord-voice -p platform --features winit/x11,winit/wayland --lib gamestream
           cargo clippy --locked -p discord-voice -p serein --all-targets -- -D warnings
       - name: Build the synthetic loopback workload
