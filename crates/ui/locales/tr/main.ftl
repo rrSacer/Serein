@@ -2279,6 +2279,10 @@ screen-body-quality = Kalite
 # Context: body
 screen-body-source = Kaynak
 # Context: body
+screen-preview-waiting = Ekran önizlemesi bekleniyor…
+
+screen-preview-unavailable = Ekran önizlemesi kullanılamıyor.
+
 screen-preview-paused-title = Yayınınız hâlâ devam ediyor!
 # Context: body
 screen-preview-paused-body = Kaynaklarınızı korumak için bu önizlemeyi duraklattık.

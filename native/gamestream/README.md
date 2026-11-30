@@ -54,18 +54,18 @@ Serein then uploads its native YUV planes. This avoids recompression but is **no
 same GPU presentation path as Moonlight Qt and is **not zero copy**. Preserving or
 improving latency must be demonstrated by measurements on the target machines.
 
-The Linux host offers monitor selection through the system picker or the full X11 desktop. The pinned Sunshine portal captures monitors with the cursor included; per-window capture and hiding the cursor are unavailable in this native path. Output resolutions are explicit: the old unknown-size `Source` bound is not advertised as an actual 4K source. A separate local preview is not generated. Sunshine chooses
+The Linux host offers monitor selection through the system picker or the full X11 desktop. The pinned Sunshine portal captures monitors with the cursor included; per-window capture and hiding the cursor are unavailable in this native path. Output resolutions are explicit: the old unknown-size `Source` bound is not advertised as an actual 4K source. The sharer sees a muted 640×360, 15 FPS Moonlight preview from the same capture over
+loopback. It uses a separate encoder/decoder session and does not count as a remote viewer. Sunshine chooses
 its encoder, including its software fallback. High resolution/FPS on CPUs without codecs
 must be measured rather than promised. System audio captures the selected system output, which may also contain call playback when both use that output. Additional viewers consume host bandwidth and
 may require additional encoder resources; a selected bitrate is per viewer.
 
 CI builds this adapter and the Rust client, runs bounded-envelope tests, and exercises
-Sunshine/Moonlight on a synthetic Xvfb display. This does not establish real GPU performance,
+Sunshine/Moonlight on a synthetic Xvfb display, including remote rejoin while the local preview stays active. This does not establish real GPU performance,
 Tailscale route quality, sustained gaming FPS, or visual parity on two physical computers.
 Use the same hardware, route, display settings, codec and bitrate for the acceptance
 comparison against the original Sunshine/Moonlight. Compare encode/decode/presentation
 latency, presented FPS, drops and motion detail. Also check join/leave/rejoin, multiple
 viewers, cancellation and machines without hardware codecs.
 
-The existing v0.2.0 release remains the old QUIC implementation until a separately
-requested release packages the native runtime.
+The v0.2.0 release used the legacy QUIC implementation. Releases beginning with v0.3.0 bundle the native runtime.

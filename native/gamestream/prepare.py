@@ -43,6 +43,8 @@ replace('http.c', 'curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);', '''cons
   curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
   curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L);
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+  /* Media and invitation control use the peer route directly; NvHTTP must too. */
+  curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
   curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);''')
 replace('http.c', 'size_t realsize = size * nmemb;', '''if (size && nmemb > SIZE_MAX / size) return 0;
   size_t realsize = size * nmemb;''')
@@ -82,3 +84,7 @@ for line in text.splitlines(keepends=True):
         line = line.replace('devicename=roth', 'devicename=Serein-%s').replace('unique_id, uuid_str', 'unique_id, uuid_str, unique_id')
     lines.append(line)
 client_path.write_text(''.join(lines))
+
+replace('client.c', '  uuid_generate_random(uuid);\n  uuid_unparse(uuid, uuid_str);\n  int surround_info',
+        '  if ((ret = load_serverinfo(server, true)) != GS_OK) goto cleanup;\n'
+        '  uuid_generate_random(uuid);\n  uuid_unparse(uuid, uuid_str);\n  int surround_info')

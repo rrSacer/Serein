@@ -1320,9 +1320,9 @@ fn presence_badge_metrics(rect: Rect) -> (f32, f32, egui::Pos2) {
 	};
 	(radius, ring, rect.right_bottom() - Vec2::splat(inset))
 }
-/// Like Discord, the phone shows only for someone online from a phone.
+/// Use the phone badge for an online user whose only reported platform is mobile.
 fn shows_phone(status: &str, clients: model::ClientPlatforms) -> bool {
-	clients.mobile && status == "online"
+	clients.mobile && !clients.desktop && !clients.web && !clients.vr && status == "online"
 }
 /// The phone stands taller than the status disc, centred a little above it.
 fn phone_body(center: egui::Pos2, radius: f32) -> Rect {

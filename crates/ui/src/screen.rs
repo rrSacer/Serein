@@ -46,7 +46,8 @@ pub struct ScreenUi {
 	pub status: Cow<'static, str>,
 	pub capture_status: Option<&'static str>,
 	pub supported: bool,
-	pub preview: Option<egui::TextureHandle>,
+	pub preview: Option<egui::load::SizedTexture>,
+	pub preview_status: Option<&'static str>,
 	/// The share is running and the local picture is intentionally not updating.
 	pub preview_paused: bool,
 	pub transport: ShareTransport,
@@ -80,6 +81,7 @@ impl Default for ScreenUi {
 			capture_status: None,
 			supported: false,
 			preview: None,
+			preview_status: None,
 			preview_paused: false,
 			transport: ShareTransport::P2p,
 			native_gamestream: false,
@@ -97,6 +99,10 @@ impl Default for ScreenUi {
 	}
 }
 impl ScreenUi {
+	pub(crate) fn has_preview_tile(&self) -> bool {
+		self.preview.is_some() || self.preview_paused || self.preview_status.is_some()
+	}
+
 	pub(crate) fn launch(&mut self, state: &State) {
 		let Some(call) = &state.voice.active else {
 			return;

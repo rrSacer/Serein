@@ -1,5 +1,8 @@
 use super::{PrivateDirectory, Process, command, protocol::*, random_hex, runtime_file};
-use crate::p2p_stream::{self, P2pHostState, P2pHostStats, P2pTarget};
+use crate::{
+	VideoSink,
+	p2p_stream::{self, P2pHostState, P2pHostStats, P2pTarget},
+};
 use client_core::screen::{Settings, SourceId};
 use futures_util::StreamExt;
 use quinn::{Connection, Endpoint};
@@ -8,7 +11,7 @@ use serde_json::{Value, json};
 use std::{
 	net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
 	process::Stdio,
-	sync::Arc,
+	sync::{Arc, atomic::AtomicU16},
 	time::Duration,
 };
 use subtle::ConstantTimeEq;
@@ -49,7 +52,13 @@ impl Admin {
 		}
 		serde_json::from_slice(&bytes).map_err(|_| "Invalid Sunshine control response".into())
 	}
-	async fn pair(&self, ip: std::net::IpAddr, pin: &str, name: &str) -> Result<(), String> {
+	async fn pair(
+		&self,
+		ip: std::net::IpAddr,
+		pin: &str,
+		name: &str,
+		submitted: &mut bool,
+	) -> Result<(), String> {
 		for _ in 0..80 {
 			let response = self.request("/api/pin", None).await?;
 			let candidates: Vec<_> = response
@@ -77,6 +86,7 @@ impl Admin {
 				if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
 					return Err("Invalid Sunshine pairing identifier".into());
 				}
+				*submitted = true;
 				let result = self
 					.request(
 						"/api/pin",
@@ -86,6 +96,10 @@ impl Admin {
 				return if result.get("status").and_then(Value::as_bool) == Some(true) {
 					Ok(())
 				} else {
+					// Sunshine returns false when the cryptographic pairing failed or was cancelled.
+					if result.get("status").and_then(Value::as_bool) == Some(false) {
+						*submitted = false;
+					}
 					Err("Sunshine did not approve the viewer".into())
 				};
 			}
@@ -99,7 +113,7 @@ impl Admin {
 			.get("named_certs")
 			.and_then(Value::as_array)
 			.ok_or("Invalid Sunshine client list")?;
-		if clients.len() > p2p_stream::MAX_VIEWERS {
+		if clients.len() > p2p_stream::MAX_VIEWERS + 1 {
 			return Err("Sunshine client identity limit exceeded".into());
 		}
 		let matching: Vec<_> = clients
@@ -248,21 +262,39 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 		base: format!("https://127.0.0.1:{}", base + 1),
 		password,
 	};
-	for _ in 0..100 {
-		if process
+	let portal = matches!(settings.source, SourceId::Portal);
+	let timeout = Duration::from_secs(if portal { 120 } else { 25 });
+	let deadline = tokio::time::Instant::now() + timeout;
+	loop {
+		if let Some(status) = process
 			.child
 			.try_wait()
 			.map_err(|_| "Could not inspect Sunshine process")?
-			.is_some()
 		{
-			return Err("Sunshine stopped during startup; check screen capture permissions and graphics drivers".into());
+			return Err(match status.code() {
+				Some(126 | 127) => {
+					"Could not run the Sunshine host; check the installation and its Linux libraries"
+				}
+				_ => {
+					"Sunshine stopped during startup; check screen capture permissions and graphics drivers"
+				}
+			}
+			.into());
 		}
-		if admin.request("/api/pin", None).await.is_ok() {
-			return Ok((process, admin, base, cert));
+		match tokio::time::timeout_at(deadline, admin.request("/api/pin", None)).await {
+			Ok(Ok(_)) => return Ok((process, admin, base, cert)),
+			Ok(Err(error)) if error == "Private Sunshine API rejected the request" => {
+				return Err("Sunshine started but rejected its local control credentials".into());
+			}
+			_ if tokio::time::Instant::now() >= deadline => break,
+			_ => tokio::time::sleep(Duration::from_millis(200)).await,
 		}
-		tokio::time::sleep(Duration::from_millis(100)).await;
 	}
-	Err("Sunshine did not start its private control API".into())
+	Err(if portal {
+		"Sunshine did not start; confirm the monitor in the system picker and check that PipeWire and your desktop's screen-sharing portal are running"
+	} else {
+		"Sunshine did not start its private control API; check that an X11 display and encoder are available"
+	}.into())
 }
 struct EndpointOwner(Endpoint);
 impl Drop for EndpointOwner {
@@ -271,11 +303,15 @@ impl Drop for EndpointOwner {
 	}
 }
 struct ViewerLease {
+	active: bool,
 	stats: watch::Sender<P2pHostStats>,
 	wake: Arc<dyn Fn() + Send + Sync>,
 }
 impl Drop for ViewerLease {
 	fn drop(&mut self) {
+		if !self.active {
+			return;
+		}
 		self.stats
 			.send_modify(|s| s.viewers = s.viewers.saturating_sub(1));
 		(self.wake)();
@@ -286,8 +322,7 @@ async fn serve(
 	token: [u8; 16],
 	meta: Arc<Vec<u8>>,
 	admin: Arc<Mutex<Admin>>,
-	stats: watch::Sender<P2pHostStats>,
-	wake: Arc<dyn Fn() + Send + Sync>,
+	viewer: Option<ViewerLease>,
 	fault: watch::Sender<Option<String>>,
 ) -> Result<(), String> {
 	let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(5), conn.accept_bi())
@@ -304,9 +339,12 @@ async fn serve(
 		return Err("Invalid streaming invitation".into());
 	}
 	write_blob(&mut send, &meta).await?;
-	stats.send_modify(|s| s.viewers += 1);
-	(wake)();
-	let _lease = ViewerLease { stats, wake };
+	let _lease = viewer.map(|mut lease| {
+		lease.active = true;
+		lease.stats.send_modify(|s| s.viewers += 1);
+		(lease.wake)();
+		lease
+	});
 	// Only one PIN approval at a time; never approve a different source address.
 	let approval = tokio::time::timeout(Duration::from_secs(20), read_blob(&mut recv, 20))
 		.await
@@ -322,20 +360,16 @@ async fn serve(
 		"Serein-{}",
 		std::str::from_utf8(&approval[4..]).map_err(|_| "Invalid viewer identity")?
 	);
+	let mut submitted = false;
 	let session = async {
 		let admin = admin.lock().await;
 		let pairing = tokio::time::timeout(
 			Duration::from_secs(20),
-			admin.pair(conn.remote_address().ip(), pin, &name),
+			admin.pair(conn.remote_address().ip(), pin, &name, &mut submitted),
 		)
 		.await;
-		if pairing.is_err() {
-			fault.send_replace(Some(
-				"Sunshine pairing timed out; stopping sharing to revoke pending access".into(),
-			));
-		}
-		pairing.map_err(|_| "Sunshine pairing timed out")??;
 		drop(admin);
+		pairing.map_err(|_| "Sunshine pairing timed out")??;
 		write_blob(&mut send, b"approved").await?;
 		let ready = tokio::time::timeout(Duration::from_secs(25), read_blob(&mut recv, 5))
 			.await
@@ -349,14 +383,18 @@ async fn serve(
 		Ok(())
 	}
 	.await;
-	let cleanup = tokio::time::timeout(Duration::from_secs(20), async {
-		admin.lock().await.revoke(&name).await
-	})
-	.await;
-	if !matches!(cleanup, Ok(Ok(()))) {
-		fault.send_replace(Some(
-			"Could not revoke a Sunshine viewer; sharing stopped".into(),
-		));
+	// A viewer whose PIN was never sent did not gain access. If sending the PIN may
+	// have granted access, keep the fail-closed behavior when revocation is unproven.
+	if submitted {
+		let cleanup = tokio::time::timeout(Duration::from_secs(20), async {
+			admin.lock().await.revoke(&name).await
+		})
+		.await;
+		if !matches!(cleanup, Ok(Ok(()))) {
+			fault.send_replace(Some(
+				"Could not revoke a Sunshine viewer; sharing stopped".into(),
+			));
+		}
 	}
 	conn.close(0u32.into(), b"Viewer stopped");
 	session
@@ -367,21 +405,28 @@ pub async fn run_host(
 	bitrate: u32,
 	stats: watch::Sender<P2pHostStats>,
 	wake: Arc<dyn Fn() + Send + Sync>,
+	preview: Option<VideoSink>,
 ) -> Result<(), String> {
 	if !settings.valid() {
 		return Err("Invalid Sunshine screen settings".into());
 	}
-	let (mut process, admin, port, cert) =
-		tokio::time::timeout(Duration::from_secs(40), start_sunshine(settings))
-			.await
-			.map_err(|_| "Sunshine startup timed out")??;
+	stats.send_modify(|s| {
+		s.status = if matches!(settings.source, SourceId::Portal) {
+			"Starting Sunshine · confirm the monitor in the system picker if it opens"
+		} else {
+			"Starting Sunshine on the X11 desktop"
+		}
+		.into();
+	});
+	(wake)();
+	let (mut process, admin, port, cert) = start_sunshine(settings).await?;
 	let net = tokio::task::spawn_blocking(p2p_stream::discover_local_ips)
 		.await
 		.map_err(|_| "Could not discover the streaming address")?;
 	let ip = net.best_ip();
 	let (config, fingerprint) = p2p_stream::generate_ephemeral_server_config()?;
 	let endpoint = EndpointOwner(
-		Endpoint::server(config, SocketAddr::new(ip, 0))
+		Endpoint::server(config.clone(), SocketAddr::new(ip, 0))
 			.map_err(|_| "Could not open the streaming invitation port")?,
 	);
 	let mut token = [0; 16];
@@ -405,10 +450,47 @@ pub async fn run_host(
 		settings.fps
 	);
 	let meta = Arc::new(serde_json::to_vec(&json!({"port":port,"width":settings.width,"height":settings.height,"fps":settings.fps,"bitrate":bitrate / 1000,"audio":settings.audio,"certificate":cert})).unwrap());
+	let local_meta = Arc::new(serde_json::to_vec(&json!({"port":port,"width":640,"height":360,"fps":15,"bitrate":1000,"audio":false,"certificate":cert})).unwrap());
+	let local = preview.as_ref().and_then(|_| {
+		Endpoint::server(config, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+			.ok()
+			.map(EndpointOwner)
+	});
 	let admin = Arc::new(Mutex::new(admin));
 	let slots = Arc::new(Semaphore::new(p2p_stream::MAX_VIEWERS));
 	let mut tasks = JoinSet::new();
 	let (fault_tx, mut fault_rx) = watch::channel(None);
+	let mut local_token = token;
+	if local.is_some() && getrandom::fill(&mut local_token).is_err() {
+		return Err("System randomness unavailable".into());
+	}
+	let local_target = local.as_ref().and_then(|endpoint| {
+		Some(P2pTarget {
+			host: Ipv4Addr::LOCALHOST.to_string(),
+			port: endpoint.0.local_addr().ok()?.port(),
+			token: local_token,
+			fingerprint,
+		})
+	});
+	let preview_setup_failed = preview.is_some() && local_target.is_none();
+	let local_viewer = async {
+		if let Some((target, sink)) = local_target.zip(preview) {
+			let (stats, _receiver) = watch::channel(Default::default());
+			return super::viewer::run_viewer(
+				target,
+				sink,
+				Arc::new(AtomicU16::new(0)),
+				None,
+				stats,
+				Arc::new(|| {}),
+			)
+			.await;
+		}
+		std::future::pending().await
+	};
+	tokio::pin!(local_viewer);
+	let mut preview_finished = false;
+	let mut local_accepted = false;
 	stats.send_replace(P2pHostStats {
 		state: P2pHostState::Listening,
 		link,
@@ -418,7 +500,8 @@ pub async fn run_host(
 		viewers: 0,
 		fps: 0,
 		bitrate_kbps: bitrate / 1000,
-		status: "Sunshine ready · capture starts when a viewer joins".into(),
+		status: "Sunshine ready".into(),
+		local_preview_failed: preview_setup_failed,
 	});
 	(wake)();
 	loop {
@@ -432,10 +515,38 @@ pub async fn run_host(
 				tasks.spawn(async move {
 					let _permit = permit;
 					if let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(5), incoming).await {
-						let owner = conn.clone(); let _ = serve(conn, token, meta, admin, stats, wake, fault).await;
+						let owner = conn.clone(); let _ = serve(conn, token, meta, admin, Some(ViewerLease { active: false, stats, wake }), fault).await;
 						owner.close(0u32.into(), b"Viewer session ended");
 					}
 				});
+			}
+			_ = &mut local_viewer, if !preview_finished => {
+				preview_finished = true;
+				stats.send_modify(|s| s.local_preview_failed = true);
+				(wake)();
+			}
+			incoming = async {
+				match &local {
+					Some(endpoint) => endpoint.0.accept().await,
+					None => std::future::pending().await,
+				}
+			}, if !local_accepted && !preview_finished => {
+				let Some(incoming) = incoming else {
+					local_accepted = true;
+					continue;
+				};
+				let meta = local_meta.clone();
+				let admin = admin.clone();
+				let fault = fault_tx.clone();
+				let local_endpoint = local.as_ref().unwrap().0.clone();
+				// The preview has its own loopback endpoint and does not consume a remote slot.
+				tasks.spawn(async move {
+					if let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(5), incoming).await {
+						let _ = serve(conn, local_token, meta, admin, None, fault).await;
+					}
+					local_endpoint.close(0u32.into(), b"Local preview ended");
+				});
+				local_accepted = true;
 			}
 			_ = tasks.join_next(), if !tasks.is_empty() => {}
 		}

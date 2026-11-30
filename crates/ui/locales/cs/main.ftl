@@ -2305,6 +2305,10 @@ screen-body-quality = Kvalitní
 # Context: body
 screen-body-source = Zdroj
 # Context: body
+screen-preview-waiting = Čeká se na náhled obrazovky…
+
+screen-preview-unavailable = Náhled obrazovky není dostupný.
+
 screen-preview-paused-title = Váš stream stále běží!
 # Context: body
 screen-preview-paused-body = Náhled jsme pozastavili, abychom šetřili prostředky.

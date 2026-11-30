@@ -246,6 +246,7 @@ pub enum P2pHostState {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct P2pHostStats {
+	pub local_preview_failed: bool,
 	pub state: P2pHostState,
 	pub link: String,
 	pub ip: String,
@@ -624,6 +625,7 @@ async fn run_p2p_host_with_bind(
 
 	stats.send_replace(P2pHostStats {
 		state: P2pHostState::Listening,
+		local_preview_failed: false,
 		link: link.clone(),
 		ip,
 		port: local_port,

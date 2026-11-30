@@ -2276,6 +2276,10 @@ screen-body-quality = Qualità
 # Context: body
 screen-body-source = Sorgente
 # Context: body
+screen-preview-waiting = In attesa dell’anteprima dello schermo…
+
+screen-preview-unavailable = Anteprima dello schermo non disponibile.
+
 screen-preview-paused-title = Il tuo stream è ancora attivo!
 # Context: body
 screen-preview-paused-body = Abbiamo messo in pausa questa anteprima per risparmiare risorse.

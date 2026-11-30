@@ -2276,6 +2276,10 @@ screen-body-quality = Qualität
 # Context: body
 screen-body-source = Quelle
 # Context: body
+screen-preview-waiting = Bildschirmvorschau wird geladen…
+
+screen-preview-unavailable = Bildschirmvorschau nicht verfügbar.
+
 screen-preview-paused-title = Dein Stream läuft noch!
 # Context: body
 screen-preview-paused-body = Wir haben diese Vorschau pausiert, um Ressourcen zu sparen.

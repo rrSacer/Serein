@@ -43,12 +43,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		cursor: true,
 		audio: false,
 	};
+	let preview_frames = Arc::new(AtomicU32::new(0));
+	let count = preview_frames.clone();
+	let preview: discord_voice::VideoSink = Arc::new(move |frame| {
+		if frame.picture.width == 640 && frame.picture.height == 360 && frame.picture.is_valid() {
+			count.fetch_add(1, Ordering::Relaxed);
+		}
+	});
 	let (host_tx, mut host_stats) = watch::channel(P2pHostStats::default());
 	let host = tokio::spawn(gamestream::run_host(
 		settings,
 		10_000_000,
 		host_tx,
 		Arc::new(|| {}),
+		Some(preview),
 	));
 	let link = match tokio::time::timeout(Duration::from_secs(50), async {
 		loop {
@@ -70,48 +78,73 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 			return Err(closed.into());
 		}
 	};
-	let frames = Arc::new(AtomicU32::new(0));
-	let count = frames.clone();
-	let sink: discord_voice::VideoSink = Arc::new(move |frame| {
-		if frame.picture.width == 1280 && frame.picture.height == 720 && frame.picture.is_valid() {
-			count.fetch_add(1, Ordering::Relaxed);
+	// Start the first remote viewer during local preview startup. Rejoin using the
+	// same invitation after revocation to exercise Sunshine's resume path as well.
+	for attempt in 1..=2 {
+		let preview_start = preview_frames.load(Ordering::Relaxed);
+		let frames = Arc::new(AtomicU32::new(0));
+		let count = frames.clone();
+		let sink: discord_voice::VideoSink = Arc::new(move |frame| {
+			if frame.picture.width == 1280
+				&& frame.picture.height == 720
+				&& frame.picture.is_valid()
+			{
+				count.fetch_add(1, Ordering::Relaxed);
+			}
+		});
+		let (stats_tx, stats) = watch::channel(P2pWatchStats::default());
+		let mut viewer = tokio::spawn(gamestream::run_viewer(
+			P2pTarget::parse(&link)?,
+			sink,
+			Arc::new(AtomicU16::new(0)),
+			None,
+			stats_tx,
+			Arc::new(|| {}),
+		));
+		let started = Instant::now();
+		tokio::select! {
+			outcome = &mut viewer => {
+				outcome??;
+				return Err("Moonlight exited before receiving video".into());
+			}
+			result = tokio::time::timeout(Duration::from_secs(50), async {
+				while frames.load(Ordering::Relaxed) < 60
+					|| preview_frames.load(Ordering::Relaxed) < preview_start + 10
+				{
+					tokio::time::sleep(Duration::from_millis(100)).await;
+				}
+			}) => {
+				if result.is_err() {
+					if host.is_finished() {
+						host.await??;
+					}
+					return Err("Expected both local preview and remote Moonlight video".into());
+				}
+			}
 		}
-	});
-	let (stats_tx, stats) = watch::channel(P2pWatchStats::default());
-	let viewer = tokio::spawn(gamestream::run_viewer(
-		P2pTarget::parse(&link)?,
-		sink,
-		Arc::new(AtomicU16::new(0)),
-		None,
-		stats_tx,
-		Arc::new(|| {}),
-	));
-	let started = Instant::now();
-	while frames.load(Ordering::Relaxed) < 60 && started.elapsed() < Duration::from_secs(50) {
-		if viewer.is_finished() {
-			viewer.await??;
-			return Err("Moonlight exited before receiving video".into());
+		if host_stats.borrow().viewers != 1 {
+			return Err("Local preview must not count as a remote viewer".into());
 		}
-		if host.is_finished() {
-			host.await??;
-			return Err("Sunshine exited before receiving video".into());
-		}
-		tokio::time::sleep(Duration::from_millis(100)).await;
+		println!(
+			"Moonlight attempt {attempt}: {} decoded 1280x720 frames in {:?}; hardware_decode={}; local preview frames={}",
+			frames.load(Ordering::Relaxed),
+			started.elapsed(),
+			stats.borrow().hardware_decode,
+			preview_frames.load(Ordering::Relaxed) - preview_start,
+		);
+		viewer.abort();
+		let _ = viewer.await;
+		tokio::time::timeout(Duration::from_secs(25), async {
+			while host_stats.borrow().viewers != 0 {
+				host_stats.changed().await?;
+			}
+			Ok::<_, watch::error::RecvError>(())
+		})
+		.await??;
 	}
-	let pictures = frames.load(Ordering::Relaxed);
-	println!(
-		"Synthetic real Sunshine/Moonlight: {pictures} decoded 1280x720 pictures in {:?}; hardware_decode={}",
-		started.elapsed(),
-		stats.borrow().hardware_decode
-	);
-	viewer.abort();
-	let _ = viewer.await;
 	host.abort();
 	let _ = host.await;
 	let _ = pattern.kill().await;
-	if pictures < 60 {
-		return Err("Sunshine/Moonlight did not deliver the required synthetic pictures".into());
-	}
 	Ok(())
 }
 #[cfg(not(target_os = "linux"))]

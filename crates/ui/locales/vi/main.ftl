@@ -2366,6 +2366,10 @@ screen-body-quality = chất lượng
 # Context: body
 screen-body-source = Nguồn
 # Context: body
+screen-preview-waiting = Đang chờ xem trước màn hình…
+
+screen-preview-unavailable = Không có bản xem trước màn hình.
+
 screen-preview-paused-title = Luồng của bạn vẫn đang chạy!
 # Context: body
 screen-preview-paused-body = Chúng tôi đã tạm dừng bản xem trước này để tiết kiệm tài nguyên của bạn.

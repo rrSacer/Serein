@@ -3,7 +3,7 @@ use crate::{
 	RemoteFrame, VideoSink,
 	p2p_stream::{self, P2pAudioPlayer, P2pTarget, P2pWatchState, P2pWatchStats},
 };
-use quinn::Endpoint;
+use quinn::{ConnectionError, Endpoint};
 use serde_json::Value;
 use std::{
 	net::{Ipv4Addr, SocketAddr},
@@ -62,11 +62,15 @@ pub async fn run_viewer(
 		s.status = "Connecting to Sunshine session…".into();
 	});
 	(wake)();
-	let addr = tokio::net::lookup_host((target.host.as_str(), target.port))
-		.await
-		.map_err(|_| "Could not resolve the streaming host")?
-		.find(SocketAddr::is_ipv4)
-		.ok_or("No IPv4 streaming address")?;
+	let addr = tokio::time::timeout(
+		Duration::from_secs(5),
+		tokio::net::lookup_host((target.host.as_str(), target.port)),
+	)
+	.await
+	.map_err(|_| "Timed out resolving the streaming host")?
+	.map_err(|_| "Could not resolve the streaming host")?
+	.find(SocketAddr::is_ipv4)
+	.ok_or("No IPv4 streaming address")?;
 	let mut endpoint = Endpoint::client(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
 		.map_err(|_| "Could not open the invitation connection")?;
 	endpoint.set_default_client_config(p2p_stream::build_client_config(target.fingerprint)?);
@@ -181,10 +185,23 @@ pub async fn run_viewer(
 	let mut paired = false;
 	let mut seen = 0u32;
 	let mut since = Instant::now();
+	// Audio and metrics can outlive a failed video path. Only a valid picture
+	// renews the video deadline; arbitrary IPC activity cannot keep loading alive.
+	let mut video_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
 	loop {
 		let (tag, bytes) = tokio::select! {
-			_ = conn.closed() => return Err("The Sunshine sharing session ended".into()),
-			record = tokio::time::timeout(Duration::from_secs(35), record(&mut output)) => record.map_err(|_| "Moonlight stopped delivering media")??,
+			biased;
+			_ = tokio::time::sleep_until(video_deadline) => return Err(match stats.borrow().state {
+				P2pWatchState::Authenticating => "Moonlight did not finish pairing with Sunshine",
+				P2pWatchState::Watching => "Moonlight stopped receiving video; try reopening the stream",
+				_ => "Sunshine is connected but no video arrived; check host capture and the Tailscale or LAN connection",
+			}.into()),
+			reason = conn.closed() => match reason {
+				ConnectionError::ApplicationClosed(close)
+					if close.error_code.into_inner() == 0 && close.reason.as_ref() == b"Screen sharing ended" => return Ok(()),
+				_ => return Err("The connection to the Sunshine host closed; try reopening the stream".into()),
+			},
+			record = record(&mut output) => record?,
 		};
 		match tag {
 			b'P' if !approved => {
@@ -199,7 +216,10 @@ pub async fn run_viewer(
 					read_blob(&mut recv, MAX_CONTROL),
 				)
 				.await
-				.map_err(|_| "Sunshine pairing approval timed out")??;
+				.map_err(|_| "Sunshine pairing approval timed out")?
+				.map_err(
+					|_| "The Sunshine host could not approve this pairing; try joining again",
+				)?;
 				if reply != b"approved" {
 					return Err("Sunshine pairing was rejected".into());
 				}
@@ -217,14 +237,16 @@ pub async fn run_viewer(
 					return Err("Sunshine pairing did not complete".into());
 				}
 				paired = true;
+				video_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
 				stats.send_modify(|s| {
 					s.state = P2pWatchState::WaitingVideo;
 					s.status = "Sunshine connected · waiting for captured video…".into();
 				});
 				(wake)();
 			}
-			b'V' => {
+			b'V' if paired => {
 				let (picture, hardware) = picture(&bytes)?;
+				video_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
 				seen = seen.saturating_add(1);
 				let first = stats.borrow().state != P2pWatchState::Watching;
 				if first || since.elapsed() >= Duration::from_secs(1) {

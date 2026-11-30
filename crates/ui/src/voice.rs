@@ -76,8 +76,7 @@ impl MessagingUi {
 						StageFocus::LocalScreen => {
 							self.screen.context
 								== Some((state.generation, call.channel, call.request))
-								&& self.screen.busy && (self.screen.preview.is_some()
-								|| self.screen.preview_paused)
+								&& self.screen.busy && self.screen.has_preview_tile()
 						}
 						StageFocus::Stream(user) => call.watching == Some(*user),
 						StageFocus::P2pDirect | StageFocus::Participant(_) => false,
@@ -1332,7 +1331,7 @@ impl MessagingUi {
 		if call.is_some_and(|call| {
 			self.screen.context == Some((state.generation, channel, call.request))
 				&& self.screen.busy
-				&& (self.screen.preview.is_some() || self.screen.preview_paused)
+				&& self.screen.has_preview_tile()
 		}) {
 			tiles.push(Tile::LocalScreen);
 		}
@@ -1511,7 +1510,7 @@ impl MessagingUi {
 
 	fn tile_has_video(&self, state: &State, channel: Id, tile: &Tile<'_>) -> bool {
 		match tile {
-			Tile::LocalScreen => self.screen.preview.is_some() || self.screen.preview_paused,
+			Tile::LocalScreen => self.screen.has_preview_tile(),
 			Tile::P2pDirect => self.p2p_watch.active,
 			Tile::Stream(streamer) => self.watching(state, channel, *streamer),
 			Tile::Participant(entry) => {
@@ -1657,15 +1656,21 @@ impl MessagingUi {
 			Self::paint_paused_preview(ui, rect);
 			return;
 		}
+		if let Some(status) = self.screen.preview_status {
+			ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(8.0)), |ui| {
+				ui.centered_and_justified(|ui| ui.label(crate::i18n::translate(status)));
+			});
+			return;
+		}
 		let content = self
 			.screen
 			.preview
 			.as_ref()
 			.map(|texture| {
-				let content = fit_rect(rect, texture.resolution_vec2());
+				let content = fit_rect(rect, texture.size);
 				ui.put(
 					content,
-					egui::Image::from_texture((texture.id(), content.size())).corner_radius(8),
+					egui::Image::from_texture((texture.id, content.size())).corner_radius(8),
 				);
 				content
 			})

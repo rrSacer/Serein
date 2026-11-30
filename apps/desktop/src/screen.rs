@@ -59,7 +59,15 @@ enum Notice {
 	Status(&'static str),
 	Failed(Cow<'static, str>),
 }
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct LocalPreview {
+	visible: std::sync::atomic::AtomicBool,
+	frame: std::sync::Mutex<crate::watch::Slot>,
+}
 struct P2pLive {
+	#[cfg(target_os = "linux")]
+	preview: Option<Arc<LocalPreview>>,
 	stats: watch::Receiver<P2pHostStats>,
 	post_to_chat: bool,
 	auto_posted: bool,
@@ -89,6 +97,7 @@ struct SourceScan {
 
 #[derive(Default)]
 pub(super) struct Screen {
+	preview_texture: crate::gpu_video::VideoTexture,
 	pending: Option<Pending>,
 	live: Option<Live>,
 	closing: Option<Closing>,
@@ -121,6 +130,7 @@ impl Screen {
 	}
 
 	fn retire_live(&mut self) {
+		self.preview_texture = Default::default();
 		if let Some(live) = self.live.take() {
 			live.task.abort();
 			if let Some(p2p) = live.p2p {
@@ -328,6 +338,7 @@ impl Screen {
 			ui.screen.supported = false;
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
+			ui.screen.preview_status = None;
 			ui.screen.capture_status = None;
 			ui.screen.p2p_link = None;
 			ui.screen.p2p_stats = None;
@@ -589,32 +600,54 @@ impl Screen {
 		}
 		if let Some(live) = &mut self.live {
 			let on_channel = state.selected == Some(live.context.channel);
-			let shown = on_channel
-				&& ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
+			let shown =
+				on_channel && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+			ui.screen.preview_paused = captured && !shown;
+			ui.screen.preview_status = None;
 			if let Some(worker) = &live.worker {
 				worker.set_preview_visible(shown);
-			}
-			ui.screen.preview_paused = !shown;
-			if !shown {
-				// The pause message covers the tile. Keeping the texture stops the tile from
-				// unmounting, and the worker republishes its retained frame when preview returns.
-				let _ = live.worker.as_ref().and_then(Worker::take_preview);
-			} else if let Some(frame) = live.worker.as_ref().and_then(Worker::take_preview) {
-				let image = egui::ColorImage::from_rgba_unmultiplied(
-					[frame.width() as usize, frame.height() as usize],
-					frame.as_raw(),
-				);
-				if let Some(texture) = &mut ui.screen.preview {
-					texture.set(image, egui::TextureOptions::LINEAR);
-				} else {
-					ui.screen.preview =
-						Some(ctx.load_texture("local-screen", image, egui::TextureOptions::LINEAR));
+				if let Some(frame) = worker.take_preview()
+					&& shown
+				{
+					let picture = platform::video::Picture {
+						width: frame.width(),
+						height: frame.height(),
+						layout: platform::video::Layout::Rgba,
+						color: platform::video::Color::WEBRTC,
+						rotation: 0,
+						data: frame.as_raw().as_slice(),
+					};
+					ui.screen.preview = self.preview_texture.upload(ctx, "local-screen", picture);
 				}
 			}
 
 			if let Some(p2p) = &mut live.p2p {
 				let host_stats = p2p.stats.borrow().clone();
-				if captured && !host_stats.status.is_empty() {
+				#[cfg(target_os = "linux")]
+				if let Some(preview) = &p2p.preview {
+					use std::sync::atomic::Ordering;
+					preview.visible.store(shown, Ordering::Relaxed);
+					if shown && !host_stats.local_preview_failed {
+						if let Ok(mut slot) = preview.frame.try_lock()
+							&& let Some((picture, fresh)) = slot.as_mut()
+							&& std::mem::take(fresh)
+						{
+							ui.screen.preview =
+								self.preview_texture
+									.upload(ctx, "local-screen", picture.borrow());
+						}
+					} else if host_stats.local_preview_failed {
+						ui.screen.preview = None;
+					}
+					if captured && ui.screen.preview.is_none() {
+						ui.screen.preview_status = Some(if host_stats.local_preview_failed {
+							"screen-preview-unavailable"
+						} else {
+							"screen-preview-waiting"
+						});
+					}
+				}
+				if !host_stats.status.is_empty() {
 					self.status = host_stats.status.clone().into();
 				}
 				if captured && host_stats.viewers > p2p.last_viewers && p2p.last_viewers <= 25 {
@@ -669,6 +702,7 @@ impl Screen {
 		} else {
 			ui.screen.preview = None;
 			ui.screen.preview_paused = false;
+			ui.screen.preview_status = None;
 			ui.screen.p2p_link = None;
 			ui.screen.p2p_stats = None;
 			ui.screen.p2p_post_chat_requested = false;
@@ -755,6 +789,22 @@ impl Screen {
 			let wake = ctx.clone();
 			move || wake.request_repaint()
 		});
+		#[cfg(target_os = "linux")]
+		let preview = native.then(|| Arc::new(LocalPreview::default()));
+		#[cfg(target_os = "linux")]
+		let preview_sink: Option<discord_voice::VideoSink> = preview.clone().map(|preview| {
+			let wake = ctx.clone();
+			let sink: discord_voice::VideoSink = Arc::new(move |frame| {
+				if preview.visible.load(std::sync::atomic::Ordering::Relaxed)
+					&& let Ok(mut slot) = preview.frame.try_lock()
+					&& crate::watch::store_frame(&mut slot, frame)
+				{
+					wake.request_repaint();
+				}
+			});
+			sink
+		});
+
 		let task =
 			runtime.spawn(async move {
 				let result =
@@ -772,6 +822,7 @@ impl Screen {
 								target_bitrate,
 								stats_tx,
 								wake_host,
+								preview_sink,
 							)
 							.await
 						}
@@ -796,6 +847,8 @@ impl Screen {
 			task,
 			events,
 			p2p: Some(P2pLive {
+				#[cfg(target_os = "linux")]
+				preview,
 				stats: stats_rx,
 				post_to_chat,
 				auto_posted: false,
@@ -1158,6 +1211,8 @@ mod tests {
 				task: runtime.spawn(std::future::pending()),
 				events,
 				p2p: Some(P2pLive {
+					#[cfg(target_os = "linux")]
+					preview: None,
 					stats,
 					post_to_chat: true,
 					auto_posted: true,

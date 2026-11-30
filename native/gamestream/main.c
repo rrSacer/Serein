@@ -297,7 +297,12 @@ int main(int argc, char **argv) {
   config.packetSize = 1024; config.streamingRemotely = STREAM_CFG_REMOTE;
   config.clientRefreshRateX100 = config.fps * 100; config.colorSpace = COLORSPACE_REC_709;
   config.colorRange = COLOR_RANGE_LIMITED; config.encryptionFlags = ENCFLG_ALL;
-  if (gs_start_app(&server, &config, app, false, true, 0) != GS_OK) return error("Sunshine could not start the requested desktop stream");
+  int launch = gs_start_app(&server, &config, app, false, true, 0);
+  /* Two paired viewers can both see an idle server before either launch completes.
+   * Retry only a Sunshine protocol rejection. A transport failure has its own error. */
+  if (launch == GS_ERROR) launch = gs_start_app(&server, &config, app, false, true, 0);
+  if (launch != GS_OK)
+    return error("Sunshine could not start desktop capture; check the selected monitor and host encoder");
   DECODER_RENDERER_CALLBACKS video; LiInitializeVideoCallbacks(&video);
   video.setup = setup_video; video.submitDecodeUnit = submit; video.cleanup = cleanup_video;
   video.capabilities = CAPABILITY_SLICES_PER_FRAME(4);
@@ -321,5 +326,7 @@ int main(int argc, char **argv) {
   LiStopConnection();
   free(latest_video.data);
   for (unsigned i = 0; i < audio_count; i++) free(audio_queue[(audio_head + i) % 8].data);
-  return result || atomic_load(&failure) ? 1 : 0;
+  if (result) return error("Moonlight could not establish the media connection; check the host firewall");
+  if (atomic_load(&failure)) return error("Moonlight lost the Sunshine media connection; try reopening the stream");
+  return 0;
 }

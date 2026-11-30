@@ -2277,6 +2277,10 @@ screen-body-quality = 品質
 # Context: body
 screen-body-source = ソース
 # Context: body
+screen-preview-waiting = 画面のプレビューを待機中…
+
+screen-preview-unavailable = 画面のプレビューを表示できません。
+
 screen-preview-paused-title = 配信は続行中です！
 # Context: body
 screen-preview-paused-body = リソースを節約するため、このプレビューを一時停止しました。

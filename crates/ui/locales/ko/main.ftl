@@ -2322,6 +2322,10 @@ screen-body-quality = 품질
 # Context: body
 screen-body-source = 소스
 # Context: body
+screen-preview-waiting = 화면 미리 보기를 기다리는 중…
+
+screen-preview-unavailable = 화면 미리 보기를 사용할 수 없습니다.
+
 screen-preview-paused-title = 방송은 계속 진행 중이에요!
 # Context: body
 screen-preview-paused-body = 리소스를 절약하기 위해 미리보기를 일시 중지했습니다.

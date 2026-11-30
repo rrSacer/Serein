@@ -2307,6 +2307,10 @@ screen-body-quality = 品質
 # Context: body
 screen-body-source = 來源
 # Context: body
+screen-preview-waiting = 正在等待螢幕預覽…
+
+screen-preview-unavailable = 無法預覽螢幕。
+
 screen-preview-paused-title = 你的直播仍在進行！
 # Context: body
 screen-preview-paused-body = 我們已暫停此預覽以節省資源。

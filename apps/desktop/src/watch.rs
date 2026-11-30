@@ -26,11 +26,11 @@ const DECODED_BUDGET: usize = 128 * 1024 * 1024;
 const MAX_ENDED_LINKS: usize = 32;
 
 /// Latest stream picture and whether the UI still has to upload it.
-type Slot = Option<(platform::video::Picture, bool)>;
+pub(super) type Slot = Option<(platform::video::Picture, bool)>;
 
 /// Replace the latest picture in place: a plain copy of the decoder's planes into one reused
 /// allocation. Colour conversion happens on the GPU when the UI uploads it.
-fn store_frame(slot: &mut Slot, frame: discord_voice::RemoteFrame<'_>) -> bool {
+pub(super) fn store_frame(slot: &mut Slot, frame: discord_voice::RemoteFrame<'_>) -> bool {
 	let picture = frame.picture;
 	if !picture.is_valid() {
 		return false;
@@ -428,14 +428,7 @@ impl Watch {
 			let streamer = active.watching?;
 			// The separate stream transport survives call rekeys and voice resumption.
 			(active.phase != voice::Phase::Failed).then(|| {
-				let discord_streaming = active
-					.participants
-					.iter()
-					.find(|p| p.user == streamer)
-					.is_some_and(|p| p.streaming);
-				if !discord_streaming
-					&& let Some(ann) = state.p2p_stream_for(active.channel, streamer)
-				{
+				if let Some(ann) = state.p2p_stream_for(active.channel, streamer) {
 					WatchSource::InCallP2p {
 						generation: state.generation,
 						channel: active.channel,
@@ -505,7 +498,9 @@ impl Watch {
 			self.status = "The stream ended";
 			// Said once; the stage keeps no line for a view that already ended.
 			ui.toasts.push(level, message);
-			if let Some(link) = ended_link {
+			if level == ui::design::Level::Info
+				&& let Some(link) = ended_link
+			{
 				if !ui.p2p_ended_links.contains(&link) {
 					if ui.p2p_ended_links.len() >= MAX_ENDED_LINKS {
 						ui.p2p_ended_links.remove(0);
