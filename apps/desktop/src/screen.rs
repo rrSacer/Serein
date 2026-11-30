@@ -4,11 +4,8 @@ use client_core::{
 	screen::{self, P2pBitrate, Settings, ShareTransport},
 	voice,
 };
-use discord_voice::{
-	Identity, Status,
-	p2p_stream::{self, P2pHostConfig, P2pHostStats},
-	screen::Worker,
-};
+use discord_voice::p2p_stream::{self, P2pHostConfig};
+use discord_voice::{Identity, Status, p2p_stream::P2pHostStats, screen::Worker};
 use eframe::egui;
 use model::Id;
 use std::{
@@ -71,7 +68,7 @@ struct P2pLive {
 }
 struct Live {
 	context: Context,
-	worker: Worker,
+	worker: Option<Worker>,
 	task: JoinHandle<()>,
 	events: watch::Receiver<Option<Notice>>,
 	p2p: Option<P2pLive>,
@@ -136,7 +133,7 @@ impl Screen {
 						.push((live.context.generation, channel, message));
 				}
 			}
-			self.retiring = Some(live.worker.shutdown());
+			self.retiring = live.worker.map(Worker::shutdown);
 		}
 	}
 
@@ -306,6 +303,10 @@ impl Screen {
 		ctx: &egui::Context,
 		call: Option<Call<'_>>,
 	) -> Option<Command> {
+		#[cfg(target_os = "linux")]
+		{
+			ui.screen.native_gamestream = discord_voice::gamestream::available();
+		}
 		if self
 			.retiring
 			.as_ref()
@@ -553,7 +554,7 @@ impl Screen {
 				None => {}
 			}
 			if failure.is_none() {
-				failure = live.worker.result().map(|result| {
+				failure = live.worker.as_ref().and_then(Worker::result).map(|result| {
 					result
 						.err()
 						.unwrap_or(Cow::Borrowed("Screen capture stopped"))
@@ -566,10 +567,13 @@ impl Screen {
 		if let Some(error) = failure {
 			self.fail(error);
 		}
-		let captured = self
-			.live
-			.as_ref()
-			.is_some_and(|live| live.worker.captured());
+		let captured = self.live.as_ref().is_some_and(|live| {
+			live.worker.as_ref().is_some_and(Worker::captured)
+				|| live
+					.p2p
+					.as_ref()
+					.is_some_and(|p2p| !p2p.stats.borrow().link.is_empty())
+		});
 		ui.screen.sharing = captured;
 		// The worker is live while the Linux system picker is still open.
 		if captured && !self.share_cued {
@@ -587,13 +591,15 @@ impl Screen {
 			let on_channel = state.selected == Some(live.context.channel);
 			let shown = on_channel
 				&& ctx.input(|input| input.focused && !input.viewport().minimized.unwrap_or(false));
-			live.worker.set_preview_visible(shown);
+			if let Some(worker) = &live.worker {
+				worker.set_preview_visible(shown);
+			}
 			ui.screen.preview_paused = !shown;
 			if !shown {
 				// The pause message covers the tile. Keeping the texture stops the tile from
 				// unmounting, and the worker republishes its retained frame when preview returns.
-				let _ = live.worker.take_preview();
-			} else if let Some(frame) = live.worker.take_preview() {
+				let _ = live.worker.as_ref().and_then(Worker::take_preview);
+			} else if let Some(frame) = live.worker.as_ref().and_then(Worker::take_preview) {
 				let image = egui::ColorImage::from_rgba_unmultiplied(
 					[frame.width() as usize, frame.height() as usize],
 					frame.as_raw(),
@@ -716,7 +722,7 @@ impl Screen {
 		ui.screen.capture_status = self
 			.live
 			.as_ref()
-			.and_then(|live| live.worker.capture_status());
+			.and_then(|live| live.worker.as_ref().and_then(Worker::capture_status));
 		self.command.take()
 	}
 
@@ -730,9 +736,18 @@ impl Screen {
 		ctx: &egui::Context,
 	) -> Result<(), &'static str> {
 		let target_bitrate = bitrate.bps(settings);
-		let wake = ctx.clone();
-		let (worker, video) =
-			Worker::start_p2p(settings, target_bitrate, move || wake.request_repaint())?;
+		#[cfg(target_os = "linux")]
+		let native = discord_voice::gamestream::available();
+		#[cfg(not(target_os = "linux"))]
+		let native = false;
+		let (worker, video) = if native {
+			(None, None)
+		} else {
+			let wake = ctx.clone();
+			let (worker, video) =
+				Worker::start_p2p(settings, target_bitrate, move || wake.request_repaint())?;
+			(Some(worker), Some(video))
+		};
 		let (send, events) = watch::channel(None);
 		let (stats_tx, stats_rx) = watch::channel(P2pHostStats::default());
 		let wake_task = ctx.clone();
@@ -740,21 +755,40 @@ impl Screen {
 			let wake = ctx.clone();
 			move || wake.request_repaint()
 		});
-		let task = runtime.spawn(async move {
-			let config = P2pHostConfig {
-				initial_bitrate_bps: target_bitrate,
-				..Default::default()
-			};
-			let result = p2p_stream::run_p2p_host(video, config, stats_tx, wake_host).await;
-			match result {
-				Ok(()) => note("p2p_stream_transport_stopped", "ok"),
-				Err(error) => {
-					note("p2p_stream_transport_stopped", &error);
-					send.send_replace(Some(Notice::Failed(error.into())));
+		let task =
+			runtime.spawn(async move {
+				let result =
+					if let Some(video) = video {
+						let config = P2pHostConfig {
+							initial_bitrate_bps: target_bitrate,
+							..Default::default()
+						};
+						p2p_stream::run_p2p_host(video, config, stats_tx, wake_host).await
+					} else {
+						#[cfg(target_os = "linux")]
+						{
+							discord_voice::gamestream::run_host(
+								settings,
+								target_bitrate,
+								stats_tx,
+								wake_host,
+							)
+							.await
+						}
+						#[cfg(not(target_os = "linux"))]
+						{
+							Err("The native Sunshine/Moonlight host is unavailable on this platform".to_owned())
+						}
+					};
+				match result {
+					Ok(()) => note("p2p_stream_transport_stopped", "ok"),
+					Err(error) => {
+						note("p2p_stream_transport_stopped", &error);
+						send.send_replace(Some(Notice::Failed(error.into())));
+					}
 				}
-			}
-			wake_task.request_repaint();
-		});
+				wake_task.request_repaint();
+			});
 		self.status = "Starting P2P screen share…".into();
 		self.live = Some(Live {
 			context,
@@ -839,7 +873,7 @@ impl Screen {
 		self.status = "Connecting screen-share transport…".into();
 		self.live = Some(Live {
 			context: pending.context,
-			worker,
+			worker: Some(worker),
 			task,
 			events,
 			p2p: None,
@@ -1120,7 +1154,7 @@ mod tests {
 		let mut screen = Screen {
 			live: Some(Live {
 				context,
-				worker,
+				worker: Some(worker),
 				task: runtime.spawn(std::future::pending()),
 				events,
 				p2p: Some(P2pLive {

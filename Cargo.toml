@@ -25,7 +25,7 @@ test-support = { path = "crates/test-support" }
 eframe = { git = "https://github.com/emilk/egui", rev = "c61b45f6570465f6445d6fc4251d1395db440223", default-features = false, features = ["wgpu", "default_fonts", "system_fonts", "accesskit", "wayland", "x11", "links", "clipboard"] }
 egui = { git = "https://github.com/emilk/egui", rev = "c61b45f6570465f6445d6fc4251d1395db440223", default-features = false, features = ["default_fonts"] }
 egui-winit = { git = "https://github.com/emilk/egui", rev = "c61b45f6570465f6445d6fc4251d1395db440223", default-features = false }
-tokio = { version = "1.50", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+tokio = { version = "1.50", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs", "process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 # Browser TLS/HTTP2 fingerprint matching the advertised client identity on every transport.

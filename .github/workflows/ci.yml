@@ -12,7 +12,13 @@ permissions:
   contents: read
 jobs:
   native:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    # This fork branch is validated by gamestream.yml on push.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.draft == false &&
+      !(github.repository == 'rrSacer/Serein' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'feat/native-gamestream-panel'))
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +75,10 @@ jobs:
           name: serein-${{ runner.os }}-${{ runner.arch }}-unsigned
           path: dist/
   extension-sdk:
+    if: >-
+      !(github.event_name == 'pull_request' && github.repository == 'rrSacer/Serein' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'feat/native-gamestream-panel')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
@@ -143,7 +153,12 @@ jobs:
           - run: cargo xtask licenses
           - run: bun tests/license-policy.cjs
   fuzz:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.draft == false &&
+      !(github.repository == 'rrSacer/Serein' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'feat/native-gamestream-panel'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

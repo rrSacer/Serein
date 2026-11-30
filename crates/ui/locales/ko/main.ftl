@@ -2362,7 +2362,9 @@ screen-body-transport-discord = Discord
 # Context: body
 screen-body-bitrate = 비트레이트
 # Context: body
-screen-body-p2p-note = Discord 서버를 거치지 않는 직접 QUIC 스트림입니다. Tailscale 또는 LAN에서 작동합니다.
+screen-body-p2p-note = 기존 QUIC 방식으로 스트리밍합니다. 실제 Sunshine/Moonlight 연동은 전체 Linux 네이티브 패키지에 포함되어 있습니다.
+# Context: body
+screen-body-gamestream-note = Tailscale 또는 LAN을 통해 Serein 안에서 Sunshine/Moonlight로 시청할 수 있습니다. 커서와 함께 모니터를 공유합니다. 출력 해상도를 선택하세요.
 # Context: body
 screen-body-post-p2p-invite = 통화 채팅에 초대 링크 보내기
 # Context: body

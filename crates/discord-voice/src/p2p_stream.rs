@@ -372,7 +372,7 @@ impl ServerCertVerifier for PinnedCertVerifier {
 	}
 }
 
-fn generate_ephemeral_server_config() -> Result<(ServerConfig, [u8; 32]), String> {
+pub(crate) fn generate_ephemeral_server_config() -> Result<(ServerConfig, [u8; 32]), String> {
 	let certified = rcgen::generate_simple_self_signed(vec!["serein-p2p".to_owned()])
 		.map_err(|e| format!("Failed to generate P2P TLS cert: {e}"))?;
 	let cert_bytes = certified.cert.der().to_vec();
@@ -401,7 +401,7 @@ fn generate_ephemeral_server_config() -> Result<(ServerConfig, [u8; 32]), String
 	Ok((server_config, fingerprint))
 }
 
-fn build_client_config(expected_sha256: [u8; 32]) -> Result<ClientConfig, String> {
+pub(crate) fn build_client_config(expected_sha256: [u8; 32]) -> Result<ClientConfig, String> {
 	let provider = Arc::new(rustls::crypto::ring::default_provider());
 	let verifier = Arc::new(PinnedCertVerifier {
 		expected_sha256,

@@ -43,15 +43,21 @@
 
 ## 🚀 Serein P2P — Transmissão de Tela Direta (QUIC / Tailscale / LAN)
 
-Esta versão customizada do Serein integra transmissão de tela **direta P2P via QUIC** com transporte inspirado em **Sunshine/Moonlight**, contornando limitações de rota/região da infraestrutura de mídia do Discord e dispensando restrições de permissão `STREAM` ou assinaturas Nitro.
+O fork oferece transmissão direta entre os participantes via Tailscale ou LAN. A mídia não passa pelos servidores de transmissão do Discord.
 
-### ✨ Destaques do P2P
-- **Transporte Estilo Sunshine/Moonlight**: QUIC com controle de congestionamento **BBR**, descoberta automática de MTU (**PMTUD**), entrega por datagramas com **FEC Reed-Solomon (Cauchy GF(2⁸))** para recuperação de pacotes sem *Head-of-Line blocking*, fallback automático via uni-stream para keyframes grandes e controle adaptativo de bitrate por telemetria (RTT/perda).
-- **Auto-Bitrate do Moonlight + até 150 Mbps**: O modo padrão **Auto (Moonlight)** calcula a taxa de bits ideal pela resolução e FPS (360p → 4K, 15 → 165 fps, até **150 Mbps**), com presets manuais de 8 a 150 Mbps, H.264 **High Profile** e **VBR**.
-- **Suporte Completo Sem Codec de Hardware**: Funciona de ponta a ponta mesmo em PCs sem GPU/codec dedicado (VA-API/NVENC) e sem `gst-plugins-bad` ou `gst-libav` — com captura via `x264enc`, importação OpenGL (`SoftwareGl`) + **OpenH264 embutido** e negociação automática de perfil (High ↔ Constrained Baseline) por espectador.
-- **Interface 100% Nativa**: Integrado diretamente no diálogo padrão de compartilhamento (*"Compartilhe sua tela"*), no palco de voz nativo do Serein e no player de chamada.
-- **Convite Automático no Chat**: A opção **"Enviar convite no chat da call"** publica o link `serein-p2p://` no chat do canal da chamada para entrada com 1 clique e remove a mensagem automaticamente ao encerrar.
-- **Compatível com Tailscale**: Conecte-se diretamente com seus amigos em redes virtuais como [Tailscale](https://tailscale.com/) ou pela rede local (LAN).
+### Sunshine/Moonlight nativos — implementação em desenvolvimento
+
+A branch `feat/native-gamestream-panel` integra o **Sunshine real** para captura e codificação e o **Moonlight Streaming Core real** para recepção, recuperação de perdas e controle. O vídeo decodificado aparece **dentro do painel do Serein**, sem outro player e sem uma segunda compressão.
+
+- O pacote Linux contém os componentes nativos; configurações e processos existentes do Sunshine ficam separados.
+- A conexão oferece apenas vídeo e áudio: espectadores não controlam teclado, mouse ou gamepad.
+- FFmpeg tenta decodificação por hardware e permite fallback por software; o Sunshine escolhe seu encoder.
+- O bitrate automático segue a fórmula do Moonlight; o orçamento de FEC é tratado pelo protocolo nativo. A taxa selecionada é por espectador.
+- As compilações e o teste de captura em tela virtual são executados no GitHub Actions.
+
+A integração oferece H.264 SDR com fallback por software e anuncia HEVC/AV1 SDR quando a GPU consegue decodificar uma amostra de teste. A apresentação usa o renderizador do Serein e inclui cópia das superfícies de GPU para os planos de vídeo; equivalência de latência, FPS e qualidade com o Moonlight original ainda precisa ser medida em duas máquinas físicas. Detalhes, fontes fixadas e limitações: [native/gamestream/README.md](native/gamestream/README.md).
+
+**O release publicado `v0.2.0` ainda usa o transporte QUIC anterior.** Ele não contém esta nova integração. O comando abaixo instala o release publicado; os pacotes de desenvolvimento estão nos artefatos do workflow **Native Sunshine Moonlight**. Convites QUIC antigos continuam identificados como sessões legadas.
 
 ### 📦 Instalação Rápida (Linux x86_64)
 

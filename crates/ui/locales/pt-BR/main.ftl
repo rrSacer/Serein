@@ -2316,7 +2316,7 @@ screen-body-transport-discord = Discord
 # Context: body
 screen-body-bitrate = Taxa de bits
 # Context: body
-screen-body-p2p-note = Transmissão direta via QUIC + BBR + FEC (estilo Sunshine/Moonlight) com bitrate automático por resolução/FPS. Ideal via Tailscale ou rede local.
+screen-body-p2p-note = Transmissão legada via QUIC. A integração real com Sunshine/Moonlight está no pacote Linux nativo completo.
 # Context: body
 screen-body-post-p2p-invite = Enviar convite no chat da call
 # Context: body
@@ -4993,3 +4993,5 @@ group-add-title = Adicionar amigos à DM
 group-add-subtitle = Escolha um amigo para adicionar a este grupo.
 group-add-full = Este grupo atingiu o limite de 10 pessoas.
 group-add-confirm = Adicionar amigo
+
+screen-body-gamestream-note = Sunshine/Moonlight reais via Tailscale ou rede local, dentro do Serein. Compartilha um monitor com cursor; escolha a resolução de saída.

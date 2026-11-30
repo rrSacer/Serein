@@ -1,0 +1,101 @@
+name: Native Sunshine Moonlight
+on:
+  push:
+    branches: [main, feat/native-gamestream-panel]
+    paths:
+      - 'native/gamestream/**'
+      - 'packaging/gamestream/**'
+      - 'packaging/linux/install-build-deps.sh'
+      - 'crates/**'
+      - 'apps/**'
+      - 'vendor/**'
+      - 'tools/xtask/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'install.sh'
+      - '.github/workflows/gamestream.yml'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Build and upload the Linux package after validation
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: gamestream-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Install native dependencies
+        run: |
+          sudo bash packaging/linux/install-build-deps.sh
+          sudo apt-get install -y \
+            libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev \
+            libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio \
+            libpipewire-0.3-0t64 libgbm1 libopengl0 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Build and bundle the real Sunshine/Moonlight runtime
+        run: bash packaging/gamestream/build-runtime.sh
+      - name: Check formatting and installer
+        run: |
+          cargo fmt --all -- --check
+          python3 packaging/gamestream/test_install.py
+      - name: Build the synthetic loopback workload
+        run: |
+          cargo build --locked -p discord-voice -p platform --features winit/x11,winit/wayland --example gamestream_loopback
+          ln -sfnT ../../gamestream-runtime target/debug/examples/runtime
+      - name: Real Sunshine to Moonlight synthetic loopback
+        id: loopback
+        run: |
+          ldd target/gamestream-runtime/sunshine/usr/bin/sunshine
+          pulseaudio --start --exit-idle-time=-1
+          SEREIN_SYNTHETIC_CAPTURE=1 xvfb-run -a -s '-screen 0 1280x720x24' target/debug/examples/gamestream_loopback
+      - name: Archive compiled synthetic workload for diagnosis
+        if: failure() && steps.loopback.outcome == 'failure'
+        run: tar -czf gamestream-loopback.tar.gz -C target gamestream-runtime debug/examples/gamestream_loopback debug/examples/runtime
+      - uses: actions/upload-artifact@v7.0.1
+        if: failure() && steps.loopback.outcome == 'failure'
+        with:
+          name: gamestream-loopback-diagnostics
+          path: gamestream-loopback.tar.gz
+          compression-level: 0
+          retention-days: 2
+      - name: Workspace verification
+        run: cargo xtask check
+      - name: Build the production Serein executable
+        if: github.event_name != 'workflow_dispatch' || inputs.package
+        run: cargo build --locked --release -p serein --bin serein --no-default-features
+      - name: Package complete runtime and corresponding Moonlight source
+        if: github.event_name != 'workflow_dispatch' || inputs.package
+        run: |
+          mkdir -p dist/serein-linux-x86_64-p2p
+          cp target/release/serein install.sh README.md LICENSE-MIT LICENSE-APACHE packaging/p2p/serein-p2p.png dist/serein-linux-x86_64-p2p/
+          mv target/gamestream-runtime dist/serein-linux-x86_64-p2p/runtime
+          cd dist
+          tar -czf serein-linux-x86_64-p2p.tar.gz serein-linux-x86_64-p2p
+          sha256sum serein-linux-x86_64-p2p.tar.gz > serein-linux-x86_64-p2p.tar.gz.sha256
+      - uses: actions/upload-artifact@v7.0.1
+        if: github.event_name != 'workflow_dispatch' || inputs.package
+        with:
+          name: serein-native-gamestream-linux
+          path: |
+            dist/serein-linux-x86_64-p2p.tar.gz
+            dist/serein-linux-x86_64-p2p.tar.gz.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
