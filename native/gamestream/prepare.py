@@ -45,6 +45,9 @@ replace('http.c', 'curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);', '''cons
   curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
   /* Media and invitation control use the peer route directly; NvHTTP must too. */
   curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
+  /* A fresh connection makes Sunshine validate this viewer's client certificate
+     for each authenticated request, including after pairing or another launch. */
+  curl_easy_setopt(curl, CURLOPT_FORBID_REUSE, 1L);
   curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);''')
 replace('http.c', 'size_t realsize = size * nmemb;', '''if (size && nmemb > SIZE_MAX / size) return 0;
   size_t realsize = size * nmemb;''')
@@ -88,3 +91,27 @@ client_path.write_text(''.join(lines))
 replace('client.c', '  uuid_generate_random(uuid);\n  uuid_unparse(uuid, uuid_str);\n  int surround_info',
         '  if ((ret = load_serverinfo(server, true)) != GS_OK) goto cleanup;\n'
         '  uuid_generate_random(uuid);\n  uuid_unparse(uuid, uuid_str);\n  int surround_info')
+
+# Every Serein helper has a fresh private directory. Discover only the advertised
+# ports over HTTP; the first TLS request should use an already authorized identity.
+client_path = target / 'client.c'
+text = client_path.read_text()
+begin = text.index('static int load_server_status(PSERVER_DATA server) {')
+end = text.index('static void bytes_to_hex(', begin)
+client_path.write_text(text[:begin] + """static int load_server_status(PSERVER_DATA server) {
+  return load_serverinfo(server, false);
+}
+
+""" + text[end:])
+
+# A different key alone leaves both upstream certificates with the same name and
+# serial. Give OpenSSL independent issuer/subject names for independently paired viewers.
+replace('mkcert.c', '    X509_NAME* name = X509_NAME_new();',
+        '''    unsigned char identity[16];
+    if (RAND_bytes(identity, sizeof(identity)) != 1) goto err;
+    char common_name[48] = "Serein ";
+    for (size_t i = 0; i < sizeof(identity); i++)
+        snprintf(common_name + 7 + i * 2, 3, "%02x", identity[i]);
+    X509_NAME* name = X509_NAME_new();''')
+replace('mkcert.c', '(unsigned char*)"NVIDIA GameStream Client"', '(unsigned char*)common_name')
+replace('mkcert.c', '#include "mkcert.h"', '#include "mkcert.h"\n#include <openssl/rand.h>')
