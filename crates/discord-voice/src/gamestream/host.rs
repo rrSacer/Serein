@@ -168,7 +168,10 @@ fn choose_ports() -> Result<u16, String> {
 	}
 	Err("No free Sunshine streaming port range".into())
 }
-async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, String), String> {
+async fn start_sunshine(
+	settings: Settings,
+	audio_sink: Option<&str>,
+) -> Result<(Process, Admin, u16, String), String> {
 	let sunshine = runtime_file("sunshine/AppRun")?;
 	let helper = runtime_file("moonlight/launch")?;
 	let directory = PrivateDirectory::new()?;
@@ -219,9 +222,10 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 		_ => return Err("This Sunshine backend currently captures through the Linux system picker or X11 desktop".into()),
 	};
 	let log_level = if diagnostics { 2 } else { 4 };
+	let audio_config = audio_sink.map_or_else(String::new, |sink| format!("audio_sink = {sink}\n"));
 	let config = format!(
-		"sunshine_name = Serein\nport = {base}\nbind_address = 0.0.0.0\naddress_family = ipv4\norigin_web_ui_allowed = pc\nupnp = disabled\nsystem_tray = disabled\nmin_log_level = {log_level}\nlog_path = /dev/null\ncapture = {capture}\nkeyboard = disabled\nmouse = disabled\ncontroller = disabled\nstream_audio = {}\nfec_percentage = 20\ncredentials_file = {}\nfile_state = {}\nfile_apps = {}\npkey = {}\ncert = {}\n",
-		if settings.audio {
+		"sunshine_name = Serein\nport = {base}\nbind_address = 0.0.0.0\naddress_family = ipv4\norigin_web_ui_allowed = pc\nupnp = disabled\nsystem_tray = disabled\nmin_log_level = {log_level}\nlog_path = /dev/null\ncapture = {capture}\nkeyboard = disabled\nmouse = disabled\ncontroller = disabled\nstream_audio = {}\n{audio_config}fec_percentage = 20\ncredentials_file = {}\nfile_state = {}\nfile_apps = {}\npkey = {}\ncert = {}\n",
+		if audio_sink.is_some() {
 			"enabled"
 		} else {
 			"disabled"
@@ -236,6 +240,11 @@ async fn start_sunshine(settings: Settings) -> Result<(Process, Admin, u16, Stri
 	let mut sunshine = command(&sunshine);
 	if diagnostics {
 		sunshine.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+	}
+	if let Some(sink) = audio_sink {
+		// Even the upstream fallback for a missing monitor must never select a microphone
+		// or the system mix. Pulse fails to open this explicit source if the sink disappears.
+		sunshine.env("PULSE_SOURCE", format!("{sink}.monitor"));
 	}
 	let child = sunshine
 		.arg(config)
@@ -406,6 +415,7 @@ pub async fn run_host(
 	stats: watch::Sender<P2pHostStats>,
 	wake: Arc<dyn Fn() + Send + Sync>,
 	preview: Option<VideoSink>,
+	audio_excluded: Vec<String>,
 ) -> Result<(), String> {
 	if !settings.valid() {
 		return Err("Invalid Sunshine screen settings".into());
@@ -419,7 +429,16 @@ pub async fn run_host(
 		.into();
 	});
 	(wake)();
-	let (mut process, admin, port, cert) = start_sunshine(settings).await?;
+	let mut audio = if settings.audio {
+		let sink = format!("serein_p2p_{}", random_hex()?);
+		let bridge =
+			crate::screen::audio_linux::FilteredAudio::start(sink.clone(), audio_excluded).await?;
+		Some((sink, bridge))
+	} else {
+		None
+	};
+	let (mut process, admin, port, cert) =
+		start_sunshine(settings, audio.as_ref().map(|(sink, _)| sink.as_str())).await?;
 	let net = tokio::task::spawn_blocking(p2p_stream::discover_local_ips)
 		.await
 		.map_err(|_| "Could not discover the streaming address")?;
@@ -449,7 +468,7 @@ pub async fn run_host(
 		settings.height,
 		settings.fps
 	);
-	let meta = Arc::new(serde_json::to_vec(&json!({"port":port,"width":settings.width,"height":settings.height,"fps":settings.fps,"bitrate":bitrate / 1000,"audio":settings.audio,"certificate":cert})).unwrap());
+	let meta = Arc::new(serde_json::to_vec(&json!({"port":port,"width":settings.width,"height":settings.height,"fps":settings.fps,"bitrate":bitrate / 1000,"audio":audio.is_some(),"certificate":cert})).unwrap());
 	let local_meta = Arc::new(serde_json::to_vec(&json!({"port":port,"width":640,"height":360,"fps":15,"bitrate":1000,"audio":false,"certificate":cert})).unwrap());
 	let local = preview.as_ref().and_then(|_| {
 		Endpoint::server(config, SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -506,6 +525,15 @@ pub async fn run_host(
 	(wake)();
 	loop {
 		tokio::select! {
+			_ = async {
+				match audio.as_mut() {
+					Some((_, bridge)) => { let _ = (&mut bridge.ended).await; }
+					None => std::future::pending().await,
+				}
+			} => {
+				let _ = process.child.kill().await;
+				return Err("Filtered audio stopped; restart sharing or turn off screen audio".into());
+			}
 			_ = fault_rx.changed() => { return Err(fault_rx.borrow().clone().unwrap_or_else(|| "Sunshine control stopped".into())); }
 			status = process.child.wait() => { let _ = status; return Err("The Sunshine screen sharing process ended".into()); }
 			incoming = endpoint.0.accept() => {

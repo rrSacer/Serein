@@ -5322,3 +5322,15 @@ group-add-title = Thêm bạn vào tin nhắn trực tiếp
 group-add-subtitle = Chọn một người bạn để thêm vào nhóm này.
 group-add-full = Nhóm này đã đạt giới hạn 10 người.
 group-add-confirm = Thêm bạn
+
+screen-audio-exclusions = Loại trừ âm thanh ứng dụng
+
+screen-audio-apps-loading = Đang tìm ứng dụng phát âm thanh…
+
+screen-audio-apps-unavailable = Không thể liệt kê ứng dụng phát âm thanh. Hãy làm mới để thử lại.
+
+screen-audio-apps-empty = Phát âm thanh trong ứng dụng rồi làm mới danh sách.
+
+screen-audio-apps-help = Chọn ứng dụng có âm thanh bạn muốn loại khỏi buổi phát.
+
+screen-audio-apps-refresh = Làm mới danh sách ứng dụng

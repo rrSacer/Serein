@@ -2,7 +2,7 @@
 pub use client_core::screen::{Settings, Source, SourceId};
 #[cfg(target_os = "linux")]
 #[path = "screen/audio_linux.rs"]
-mod audio_linux;
+pub(crate) mod audio_linux;
 #[cfg(all(test, not(target_os = "windows")))]
 #[path = "screen/audio_windows.rs"]
 mod audio_windows;
@@ -94,6 +94,11 @@ pub fn supported() -> bool {
 		target_os = "windows",
 		target_os = "linux"
 	))
+}
+
+#[cfg(target_os = "linux")]
+pub fn playback_apps() -> Result<Vec<(String, String)>, &'static str> {
+	audio_linux::playback_apps()
 }
 
 pub fn sources() -> Result<Vec<Source>, &'static str> {

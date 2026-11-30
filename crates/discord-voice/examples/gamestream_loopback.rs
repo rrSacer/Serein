@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		height: 720,
 		fps: 60,
 		cursor: true,
-		audio: false,
+		audio: true,
 	};
 	let preview_frames = Arc::new(AtomicU32::new(0));
 	let count = preview_frames.clone();
@@ -57,6 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 		host_tx,
 		Arc::new(|| {}),
 		Some(preview),
+		Vec::new(),
 	));
 	let link = match tokio::time::timeout(Duration::from_secs(50), async {
 		loop {

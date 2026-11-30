@@ -40,7 +40,7 @@ jobs:
           sudo bash packaging/linux/install-build-deps.sh
           sudo apt-get install -y \
             libavcodec-dev libavutil-dev libswscale-dev libopus-dev libcurl4-openssl-dev \
-            libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio \
+            libexpat1-dev uuid-dev ninja-build ffmpeg xvfb xauth pulseaudio pulseaudio-utils \
             libpipewire-0.3-0t64 libgbm1 libopengl0 libgl1-mesa-dri libglx-mesa0 libegl1 \
             gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
       - uses: dtolnay/rust-toolchain@1.99.1
@@ -65,6 +65,11 @@ jobs:
           ldd target/gamestream-runtime/sunshine/usr/bin/sunshine
           pulseaudio --start --exit-idle-time=-1
           SEREIN_SYNTHETIC_CAPTURE=1 xvfb-run -a -s '-screen 0 1280x720x24' target/debug/examples/gamestream_loopback
+      - name: Verify audio exclusions on the filtered PulseAudio monitor
+        run: |
+          test_sink=$(pactl load-module module-null-sink sink_name=serein_test_playback)
+          trap 'pactl unload-module "$test_sink"' EXIT
+          PULSE_SINK=serein_test_playback cargo test --locked -p discord-voice -p platform --features winit/x11,winit/wayland --lib filtered_sunshine_audio_excludes_own_and_selected_streams -- --ignored --nocapture
       - name: Archive compiled synthetic workload for diagnosis
         if: failure() && steps.loopback.outcome == 'failure'
         run: tar -czf gamestream-loopback.tar.gz -C target gamestream-runtime debug/examples/gamestream_loopback debug/examples/runtime

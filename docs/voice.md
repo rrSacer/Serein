@@ -647,7 +647,9 @@ application identity cannot be established; it never falls back to a whole-outpu
 or microphone. The ScreenCast portal grants video only; audio uses the existing desktop
 audio access, including Flatpak's PulseAudio socket permission. A separate bounded worker
 handles discovery, capture and mixing outside video encoding and rendering. No applications
-are moved between outputs and no virtual device is installed.
+are moved between outputs. The optional native Sunshine P2P path uses a temporary PulseAudio
+sink for the filtered mix and removes it when sharing stops. Its share dialog can also exclude
+other applications that have an identifiable playback stream.
 
 Windows uses native process loopback. Sharing a window captures only that window's
 application; Store app windows belong to ApplicationFrameHost, so they capture like a screen

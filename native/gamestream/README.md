@@ -57,7 +57,12 @@ improving latency must be demonstrated by measurements on the target machines.
 The Linux host offers monitor selection through the system picker or the full X11 desktop. The pinned Sunshine portal captures monitors with the cursor included; per-window capture and hiding the cursor are unavailable in this native path. Output resolutions are explicit: the old unknown-size `Source` bound is not advertised as an actual 4K source. The sharer sees a muted 640×360, 15 FPS Moonlight preview from the same capture over
 loopback. It uses a separate encoder/decoder session and does not count as a remote viewer. Sunshine chooses
 its encoder, including its software fallback. High resolution/FPS on CPUs without codecs
-must be measured rather than promised. System audio captures the selected system output, which may also contain call playback when both use that output. Additional viewers consume host bandwidth and
+must be measured rather than promised. On Linux, system audio mixes identifiable application playback streams through PulseAudio or
+PipeWire-Pulse. Sunshine receives only that mix through a temporary PulseAudio sink. Serein's
+call playback, notifications and watched streams are always excluded. The share dialog can also
+exclude other applications by executable name. Applications appear once they play sound and the
+list is refreshed. Selections apply to the next share and stay in memory until Serein exits.
+If the filtered output cannot be created, start sharing with audio off. Additional viewers consume host bandwidth and
 may require additional encoder resources; a selected bitrate is per viewer.
 
 CI builds this adapter and the Rust client, runs bounded-envelope tests, and exercises

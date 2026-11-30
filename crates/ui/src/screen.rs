@@ -16,6 +16,7 @@ pub enum Request {
 		transport: ShareTransport,
 		bitrate: P2pBitrate,
 		post_to_chat: bool,
+		audio_excluded: Vec<String>,
 	},
 	Stop,
 }
@@ -52,6 +53,9 @@ pub struct ScreenUi {
 	pub preview_paused: bool,
 	pub transport: ShareTransport,
 	pub native_gamestream: bool,
+	pub audio_apps: Option<Result<Vec<(String, String)>, &'static str>>,
+	pub refresh_audio_apps: bool,
+	audio_excluded: std::collections::BTreeMap<String, String>,
 	pub bitrate: P2pBitrate,
 	pub post_to_chat: bool,
 	/// Active direct screen-sharing invitation (native GameStream or legacy QUIC).
@@ -85,6 +89,9 @@ impl Default for ScreenUi {
 			preview_paused: false,
 			transport: ShareTransport::P2p,
 			native_gamestream: false,
+			audio_apps: None,
+			refresh_audio_apps: false,
+			audio_excluded: Default::default(),
 			bitrate: P2pBitrate::Auto,
 			post_to_chat: true,
 			p2p_link: None,
@@ -113,6 +120,8 @@ impl ScreenUi {
 		}
 		self.context = Some((state.generation, call.channel, call.request));
 		self.open = true;
+		self.audio_apps = None;
+		self.refresh_audio_apps = self.native_gamestream;
 		self.selected = None;
 		self.quality_for = None;
 		self.sources.clear();
@@ -302,11 +311,50 @@ impl ScreenUi {
 				transport: self.transport,
 				bitrate: self.bitrate,
 				post_to_chat: self.post_to_chat,
+				audio_excluded: self.audio_excluded.keys().cloned().collect(),
 			});
 		}
 		if cancel || share {
 			self.open = false;
 		}
+	}
+
+	fn audio_exclusion_picker(&mut self, ui: &mut egui::Ui) {
+		ui.collapsing(crate::i18n::translate("screen-audio-exclusions"), |ui| {
+			ui.add_enabled(false, egui::Checkbox::new(&mut true, "Serein P2P"));
+			let text = match &self.audio_apps {
+				None => "screen-audio-apps-loading",
+				Some(Err(_)) => "screen-audio-apps-unavailable",
+				Some(Ok(apps)) if apps.is_empty() => "screen-audio-apps-empty",
+				Some(Ok(_)) => "screen-audio-apps-help",
+			};
+			ui.label(crate::i18n::translate(text));
+			let mut apps = self.audio_excluded.clone();
+			if let Some(Ok(playing)) = &self.audio_apps {
+				apps.extend(playing.iter().cloned());
+			}
+			for (id, label) in apps {
+				let mut excluded = self.audio_excluded.contains_key(&id);
+				let can_select = excluded || self.audio_excluded.len() < 32;
+				let checkbox = egui::Checkbox::new(&mut excluded, &label);
+				let response = ui
+					.push_id(&id, |ui| ui.add_enabled(can_select, checkbox))
+					.inner;
+				if response.on_hover_text(&id).changed() {
+					if excluded {
+						self.audio_excluded.insert(id, label);
+					} else {
+						self.audio_excluded.remove(&id);
+					}
+				}
+			}
+			if ui
+				.button(crate::i18n::translate("screen-audio-apps-refresh"))
+				.clicked()
+			{
+				self.refresh_audio_apps = true;
+			}
+		});
 	}
 
 	/// Source list, transport selector, and capture options.
@@ -479,6 +527,9 @@ impl ScreenUi {
 				}),
 				&mut self.audio,
 			);
+			if native && self.audio {
+				self.audio_exclusion_picker(ui);
+			}
 		}
 		if self.transport == ShareTransport::P2p {
 			ui.add_space(6.0);

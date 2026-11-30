@@ -52,7 +52,26 @@ impl Worker {
 				if worker_stop.load(Ordering::Acquire) || send.is_closed() {
 					return Ok(());
 				}
-				run(send, &worker_stop, &ready, &epoch)
+				let mut native = Native::new()?;
+				run(
+					&mut native,
+					&worker_stop,
+					&ready,
+					&epoch,
+					&CapturePolicy::default(),
+					|| send.is_closed(),
+					|mixed, epoch| {
+						if let Ok(permit) = send.try_reserve() {
+							permit.send(AudioChunk {
+								samples: mixed.to_vec(),
+								epoch,
+							});
+							true
+						} else {
+							false
+						}
+					},
+				)
 			})
 			.map_err(|_| UNAVAILABLE)?;
 		Ok(Self {
@@ -132,6 +151,7 @@ struct Input {
 	sink: u32,
 	pid: u32,
 	binary: String,
+	label: String,
 	serial: Option<u64>,
 	monitor: Option<CString>,
 }
@@ -177,6 +197,10 @@ fn input(info: &pulse::pa_sink_input_info, own: &OwnApplication) -> Option<Input
 		sink: info.sink,
 		pid: pid?.parse().ok()?,
 		binary: binary?.to_owned(),
+		label: property(info, c"application.name")
+			.filter(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
+			.unwrap_or(binary?)
+			.to_owned(),
 		serial: property(info, c"object.serial").and_then(|v| v.parse().ok()),
 		monitor: None,
 	})
@@ -631,14 +655,16 @@ impl Pending {
 }
 
 fn run(
-	send: tokio::sync::mpsc::Sender<AudioChunk>,
+	native: &mut Native,
 	stop: &AtomicBool,
 	ready: &AtomicBool,
 	epoch: &AtomicU64,
+	policy: &CapturePolicy,
+	is_closed: impl Fn() -> bool,
+	mut deliver: impl FnMut(&[f32; FRAME_SAMPLES], u64) -> bool,
 ) -> Result<(), &'static str> {
 	let own = OwnApplication::current()?;
 	let mut metrics = crate::diagnostics::Metrics::new(crate::diagnostics::Scope::ScreenAudio);
-	let mut native = Native::new()?;
 	let mut listing: Option<Enumeration> = None;
 	let mut captures: Vec<Capture> = Vec::new();
 	// Applications whose monitor was refused. Their audio is dropped, not the share.
@@ -648,7 +674,7 @@ fn run(
 	let started = Instant::now();
 	let mut next_listing = started;
 	let mut last_tick = started;
-	while !stop.load(Ordering::Acquire) && !send.is_closed() {
+	while !stop.load(Ordering::Acquire) && !is_closed() {
 		// Advance a fixed cadence instead of accumulating scheduler delay. A late tick
 		// catches up one frame per dispatch; >=100 ms stalls discard queued samples.
 		let timeout_ms = if captures.iter().any(|capture| capture.verified) {
@@ -699,7 +725,7 @@ fn run(
 			if ready.load(Ordering::Acquire) {
 				let inputs: Vec<Input> = inputs
 					.into_iter()
-					.filter(|input| !excluded.contains(input))
+					.filter(|input| !excluded.contains(input) && policy.allows(input))
 					.collect();
 				metrics.add(crate::diagnostics::Stage::CaptureRestart, Duration::ZERO);
 				metrics.capture(crate::diagnostics::Capture::Inputs, inputs.len() as u64);
@@ -720,7 +746,7 @@ fn run(
 						continue;
 					}
 					// One application refusing to be captured must not cost the others.
-					match Capture::start(&native, input.clone(), active_epoch) {
+					match Capture::start(native, input.clone(), active_epoch) {
 						Ok(capture) => {
 							metrics.capture(crate::diagnostics::Capture::Started, 1);
 							captures.push(capture);
@@ -753,7 +779,7 @@ fn run(
 			next_listing = Instant::now();
 		}
 		if listing.is_none() && Instant::now() >= next_listing {
-			listing = Some(Enumeration::start(&native, &own)?);
+			listing = Some(Enumeration::start(native, &own)?);
 			next_listing = Instant::now() + LISTING;
 		}
 		if !captures.iter().any(|capture| capture.verified) || last_tick.elapsed() < TICK {
@@ -789,17 +815,293 @@ fn run(
 		if ready.load(Ordering::Acquire)
 			&& epoch.load(Ordering::Acquire) == active_epoch
 			&& !stop.load(Ordering::Acquire)
-			&& let Ok(permit) = send.try_reserve()
 		{
-			permit.send(AudioChunk {
-				samples: mixed.into_iter().map(|v| v.clamp(-1.0, 1.0)).collect(),
-				epoch: active_epoch,
-			});
-			metrics.add(crate::diagnostics::Stage::CaptureQueue, Duration::ZERO);
-			metrics.capture(crate::diagnostics::Capture::Chunks, 1);
+			for sample in &mut mixed {
+				*sample = sample.clamp(-1.0, 1.0);
+			}
+			if deliver(&mixed, active_epoch) {
+				metrics.add(crate::diagnostics::Stage::CaptureQueue, Duration::ZERO);
+				metrics.capture(crate::diagnostics::Capture::Chunks, 1);
+			}
 		}
 	}
 	Ok(())
+}
+
+#[derive(Default)]
+struct CapturePolicy {
+	excluded: Vec<String>,
+	mix_sink: Option<u32>,
+}
+
+impl CapturePolicy {
+	fn allows(&self, input: &Input) -> bool {
+		Some(input.sink) != self.mix_sink
+			&& !self
+				.excluded
+				.iter()
+				.any(|name| input.binary.eq_ignore_ascii_case(name))
+	}
+}
+
+/// List currently identifiable playback apps without opening any recording streams.
+pub(crate) fn playback_apps() -> Result<Vec<(String, String)>, &'static str> {
+	let own = OwnApplication::current()?;
+	let mut native = Native::new()?;
+	wait_for_context(&mut native)?;
+	let mut listing = Enumeration::start(&native, &own)?;
+	loop {
+		if native.poll(10)? != pulse::PA_CONTEXT_READY {
+			return Err(UNAVAILABLE);
+		}
+		if let Some(inputs) = listing.take()? {
+			let apps: std::collections::BTreeMap<_, _> = inputs
+				.into_iter()
+				.map(|input| (input.binary.to_ascii_lowercase(), input.label))
+				.collect();
+			return Ok(apps.into_iter().collect());
+		}
+	}
+}
+
+fn wait_for_context(native: &mut Native) -> Result<(), &'static str> {
+	let started = Instant::now();
+	loop {
+		match native.poll(10)? {
+			pulse::PA_CONTEXT_READY => return Ok(()),
+			pulse::PA_CONTEXT_FAILED | pulse::PA_CONTEXT_TERMINATED => return Err(UNAVAILABLE),
+			_ if started.elapsed() >= TIMEOUT => return Err(UNAVAILABLE),
+			_ => {}
+		}
+	}
+}
+
+/// Owns the filter worker for as long as the Sunshine host is alive.
+pub(crate) struct FilteredAudio {
+	stop: Arc<AtomicBool>,
+	pub(crate) ended: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl FilteredAudio {
+	pub(crate) async fn start(sink: String, excluded: Vec<String>) -> Result<Self, &'static str> {
+		let stop = Arc::new(AtomicBool::new(false));
+		let (ready, started) = tokio::sync::oneshot::channel();
+		let (done, ended) = tokio::sync::oneshot::channel();
+		let worker_stop = stop.clone();
+		let bridge = Self { stop, ended };
+		let teardown = crate::teardown::Thread::start();
+		std::thread::Builder::new()
+			.name("sunshine-screen-audio".into())
+			.spawn(move || {
+				let _teardown = teardown;
+				let _ = run_filtered(&sink, &excluded, &worker_stop, ready);
+				let _ = done.send(());
+			})
+			.map_err(|_| UNAVAILABLE)?;
+		started.await.map_err(|_| UNAVAILABLE)?;
+		Ok(bridge)
+	}
+}
+
+impl Drop for FilteredAudio {
+	fn drop(&mut self) {
+		self.stop.store(true, Ordering::Release);
+	}
+}
+
+fn run_filtered(
+	sink: &str,
+	excluded: &[String],
+	stop: &AtomicBool,
+	ready: tokio::sync::oneshot::Sender<()>,
+) -> Result<(), &'static str> {
+	let mut native = Native::new()?;
+	wait_for_context(&mut native)?;
+	let name = CString::new(sink).map_err(|_| UNAVAILABLE)?;
+	let args = CString::new(format!(
+		"sink_name={sink} rate=48000 channels=2 format=float32le sink_properties=device.description=Serein-P2P-Mix"
+	)).map_err(|_| UNAVAILABLE)?;
+	let module = native.load_sink(&args)?;
+	let result = (|| {
+		let output = MixOutput::open(&mut native, &name)?;
+		// SAFETY: the playback stream is ready and owns this device index.
+		let sink_index = unsafe { pulse::pa_stream_get_device_index(output.0) };
+		if sink_index == pulse::PA_INVALID_INDEX {
+			return Err(UNAVAILABLE);
+		}
+		let policy = CapturePolicy {
+			excluded: excluded.to_vec(),
+			mix_sink: Some(sink_index),
+		};
+		if ready.send(()).is_err() {
+			return Ok(());
+		}
+		let alive = Cell::new(true);
+		run(
+			&mut native,
+			stop,
+			&AtomicBool::new(true),
+			&AtomicU64::new(0),
+			&policy,
+			|| !alive.get() || !output.is_ready(),
+			|mixed, _| {
+				let written = output.write(mixed);
+				if written.is_err() {
+					alive.set(false);
+				}
+				written.unwrap_or(false)
+			},
+		)
+	})();
+	native.unload_sink(module);
+	result
+}
+
+extern "C" fn module_loaded(_: *mut pulse::pa_context, index: u32, data: *mut c_void) {
+	// SAFETY: load_sink's wait drives the callback, and cancels the operation before returning.
+	unsafe { &*data.cast::<Cell<Option<u32>>>() }.set(Some(index));
+}
+
+impl Native {
+	fn load_sink(&mut self, args: &CStr) -> Result<u32, &'static str> {
+		let result = Cell::new(None);
+		// SAFETY: operation is cancelled and released before the callback state leaves scope.
+		let operation = unsafe {
+			pulse::pa_context_load_module(
+				self.context,
+				c"module-null-sink".as_ptr(),
+				args.as_ptr(),
+				Some(module_loaded),
+				(&result as *const Cell<Option<u32>>).cast_mut().cast(),
+			)
+		};
+		self.wait_operation(operation)?;
+		result
+			.get()
+			.filter(|index| *index != pulse::PA_INVALID_INDEX)
+			.ok_or(UNAVAILABLE)
+	}
+
+	fn unload_sink(&mut self, module: u32) {
+		// SAFETY: live context and no userdata. wait_operation releases the returned operation.
+		let operation =
+			unsafe { pulse::pa_context_unload_module(self.context, module, None, null_mut()) };
+		let _ = self.wait_operation(operation);
+	}
+
+	fn wait_operation(&mut self, operation: *mut pulse::pa_operation) -> Result<(), &'static str> {
+		if operation.is_null() {
+			return Err(UNAVAILABLE);
+		}
+		let start = Instant::now();
+		let result = loop {
+			// SAFETY: the caller transferred ownership of this non-null operation.
+			if unsafe { pulse::pa_operation_get_state(operation) } == pulse::PA_OPERATION_DONE {
+				break Ok(());
+			}
+			if start.elapsed() >= TIMEOUT || self.poll(10) != Ok(pulse::PA_CONTEXT_READY) {
+				break Err(UNAVAILABLE);
+			}
+		};
+		unsafe {
+			pulse::pa_operation_cancel(operation);
+			pulse::pa_operation_unref(operation);
+		}
+		result
+	}
+}
+
+struct MixOutput(*mut pulse::pa_stream);
+
+impl MixOutput {
+	fn open(native: &mut Native, sink: &CStr) -> Result<Self, &'static str> {
+		let spec = pulse::pa_sample_spec {
+			format: pulse::PA_SAMPLE_FLOAT32LE,
+			channels: 2,
+			rate: 48_000,
+		};
+		let attrs = pulse::pa_buffer_attr {
+			maxlength: (FRAME_SAMPLES * 4 * 8) as u32,
+			tlength: (FRAME_SAMPLES * 4 * 3) as u32,
+			prebuf: 0,
+			minreq: (FRAME_SAMPLES * 4) as u32,
+			fragsize: u32::MAX,
+		};
+		// SAFETY: Native owns the context. Pulse copies the spec/attributes and explicit sink name.
+		let stream = unsafe {
+			pulse::pa_stream_new(native.context, c"Serein P2P mix".as_ptr(), &spec, null())
+		};
+		if stream.is_null() {
+			return Err(UNAVAILABLE);
+		}
+		let output = Self(stream);
+		if unsafe {
+			pulse::pa_stream_connect_playback(
+				stream,
+				sink.as_ptr(),
+				&attrs,
+				pulse::PA_STREAM_DONT_MOVE | pulse::PA_STREAM_ADJUST_LATENCY,
+				null(),
+				null_mut(),
+			)
+		} < 0
+		{
+			return Err(UNAVAILABLE);
+		}
+		let start = Instant::now();
+		loop {
+			match unsafe { pulse::pa_stream_get_state(stream) } {
+				pulse::PA_STREAM_READY => return Ok(output),
+				pulse::PA_STREAM_FAILED | pulse::PA_STREAM_TERMINATED => return Err(UNAVAILABLE),
+				_ if start.elapsed() >= TIMEOUT || native.poll(10)? != pulse::PA_CONTEXT_READY => {
+					return Err(UNAVAILABLE);
+				}
+				_ => {}
+			}
+		}
+	}
+
+	fn is_ready(&self) -> bool {
+		// SAFETY: self owns this stream, exclusively on the Native thread.
+		unsafe { pulse::pa_stream_get_state(self.0) == pulse::PA_STREAM_READY }
+	}
+
+	fn write(&self, mixed: &[f32; FRAME_SAMPLES]) -> Result<bool, &'static str> {
+		let bytes = std::mem::size_of_val(mixed);
+		// SAFETY: Linux x86_64 uses little endian floats. Pulse copies this block when no
+		// free callback is supplied. A full server buffer drops the new block.
+		unsafe {
+			let writable = pulse::pa_stream_writable_size(self.0);
+			if writable == usize::MAX {
+				return Err(UNAVAILABLE);
+			}
+			if writable < bytes {
+				return Ok(false);
+			}
+			if pulse::pa_stream_write(
+				self.0,
+				mixed.as_ptr().cast(),
+				bytes,
+				None,
+				0,
+				pulse::PA_SEEK_RELATIVE,
+			) < 0
+			{
+				return Err(UNAVAILABLE);
+			}
+		}
+		Ok(true)
+	}
+}
+
+impl Drop for MixOutput {
+	fn drop(&mut self) {
+		// SAFETY: this stream is released before its Native context.
+		unsafe {
+			pulse::pa_stream_disconnect(self.0);
+			pulse::pa_stream_unref(self.0);
+		}
+	}
 }
 
 /// Drops one application's audio after its monitor was refused, keeping the rest of the
@@ -915,6 +1217,7 @@ pub(super) fn check_isolation() {
 			sink: 99,
 			pid: 123,
 			binary: "game".into(),
+			label: "Game".into(),
 			serial: None,
 			monitor: None,
 		}];
@@ -958,4 +1261,103 @@ mod tests {
 	fn application_isolation_and_bounded_stereo_mix() {
 		super::check_isolation();
 	}
+}
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires a dedicated PulseAudio test daemon and pacat"]
+async fn filtered_sunshine_audio_excludes_own_and_selected_streams() {
+	use std::process::Stdio;
+	use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+	let sink = format!("serein_p2p_test_{}", std::process::id());
+	let bridge = FilteredAudio::start(sink.clone(), vec!["test-excluded".into()])
+		.await
+		.expect("launch the filtered audio worker");
+	let tones = [
+		("Test game", "test-game", 1000.0),
+		("Test chat", "test-excluded", 3000.0),
+		("Serein P2P", "serein", 5000.0),
+	];
+	let mut players = Vec::new();
+	for (name, binary, frequency) in tones {
+		let mut player = tokio::process::Command::new("pacat")
+			.args([
+				"--playback",
+				"--raw",
+				"--format=float32le",
+				"--rate=48000",
+				"--channels=2",
+			])
+			.arg(format!("--property=application.name={name}"))
+			.arg(format!("--property=application.process.binary={binary}"))
+			.stdin(Stdio::piped())
+			.kill_on_drop(true)
+			.spawn()
+			.unwrap();
+		let mut input = player.stdin.take().unwrap();
+		let tone: Vec<u8> = (0..480)
+			.flat_map(|i| {
+				let sample = (std::f32::consts::TAU * i as f32 * frequency / 48000.0).sin() * 0.2;
+				[sample.to_le_bytes(), sample.to_le_bytes()]
+					.into_iter()
+					.flatten()
+			})
+			.collect();
+		players.push(player);
+		tokio::spawn(async move { while input.write_all(&tone).await.is_ok() {} });
+	}
+	let mut recorder = tokio::process::Command::new("pacat")
+		.args([
+			"--record",
+			"--raw",
+			"--format=float32le",
+			"--rate=48000",
+			"--channels=2",
+			"--latency-msec=20",
+		])
+		.arg(format!("--device={sink}.monitor"))
+		.stdout(Stdio::piped())
+		.kill_on_drop(true)
+		.spawn()
+		.unwrap();
+	let mut output = recorder.stdout.take().unwrap();
+	let mut sample = vec![0; 48000 * 2 * 4 * 3];
+	tokio::time::timeout(Duration::from_secs(8), output.read_exact(&mut sample))
+		.await
+		.unwrap()
+		.unwrap();
+	let mut levels = [0.0f32; 3];
+	// Analyze the final second in 10 ms windows. The per-tone magnitudes are
+	// phase independent and survive the mix's short gaps during stream attach.
+	for window in sample[48000 * 2 * 4 * 2..].chunks_exact(480 * 8) {
+		for (index, (_, _, frequency)) in tones.iter().enumerate() {
+			let (re, im) =
+				window
+					.chunks_exact(8)
+					.enumerate()
+					.fold((0.0, 0.0), |(re, im), (i, frame)| {
+						let phase = std::f32::consts::TAU * i as f32 * frequency / 48000.0;
+						let value = f32::from_le_bytes(frame[..4].try_into().unwrap());
+						(re + value * phase.cos(), im + value * phase.sin())
+					});
+			levels[index] += re.hypot(im) / 480.0 / 100.0;
+		}
+	}
+	eprintln!(
+		"Filtered PulseAudio monitor: game={:.4} selected exclusion={:.4} Serein={:.4}",
+		levels[0], levels[1], levels[2]
+	);
+	assert!(
+		levels[0] > 0.012,
+		"allowed application was not captured: {levels:?}"
+	);
+	assert!(
+		levels[1] < 0.005 && levels[2] < 0.005,
+		"excluded audio reached the mix: {levels:?}"
+	);
+	let apps = playback_apps().unwrap();
+	assert!(apps.iter().any(|(id, _)| id == "test-excluded"));
+	assert!(!apps.iter().any(|(id, _)| id == "serein"));
+	drop((players, recorder, bridge));
 }

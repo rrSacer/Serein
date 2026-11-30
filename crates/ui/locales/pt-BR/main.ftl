@@ -4999,3 +4999,15 @@ group-add-full = Este grupo atingiu o limite de 10 pessoas.
 group-add-confirm = Adicionar amigo
 
 screen-body-gamestream-note = Sunshine/Moonlight reais via Tailscale ou rede local, dentro do Serein. Compartilha um monitor com cursor; escolha a resolução de saída.
+
+screen-audio-exclusions = Excluir áudio de aplicativos
+
+screen-audio-apps-loading = Procurando aplicativos com áudio…
+
+screen-audio-apps-unavailable = Não foi possível listar os aplicativos com áudio. Atualize para tentar novamente.
+
+screen-audio-apps-empty = Reproduza algum som no aplicativo e atualize a lista para encontrá-lo.
+
+screen-audio-apps-help = Marque os aplicativos cujo som você quer deixar fora da transmissão.
+
+screen-audio-apps-refresh = Atualizar aplicativos

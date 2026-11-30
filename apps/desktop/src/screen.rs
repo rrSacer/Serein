@@ -65,6 +65,11 @@ struct LocalPreview {
 	visible: std::sync::atomic::AtomicBool,
 	frame: std::sync::Mutex<crate::watch::Slot>,
 }
+struct P2pOptions {
+	bitrate: P2pBitrate,
+	post_to_chat: bool,
+	audio_excluded: Vec<String>,
+}
 struct P2pLive {
 	#[cfg(target_os = "linux")]
 	preview: Option<Arc<LocalPreview>>,
@@ -95,6 +100,9 @@ struct SourceScan {
 	receive: mpsc::Receiver<Result<Vec<screen::Source>, &'static str>>,
 }
 
+#[cfg(target_os = "linux")]
+type AudioScan = mpsc::Receiver<Result<Vec<(String, String)>, &'static str>>;
+
 #[derive(Default)]
 pub(super) struct Screen {
 	preview_texture: crate::gpu_video::VideoTexture,
@@ -103,6 +111,8 @@ pub(super) struct Screen {
 	closing: Option<Closing>,
 	retiring: Option<mpsc::Receiver<Result<(), Cow<'static, str>>>>,
 	source_scan: Option<SourceScan>,
+	#[cfg(target_os = "linux")]
+	audio_scan: Option<AudioScan>,
 	command: Option<Command>,
 	pending_invite_nonce: Option<(u64, String)>,
 	cleanup_deletes: Vec<(u64, Id, Id)>,
@@ -428,6 +438,42 @@ impl Screen {
 			}
 		}
 
+		#[cfg(target_os = "linux")]
+		if ui.screen.open {
+			if let Some(scan) = &self.audio_scan {
+				match scan.try_recv() {
+					Ok(apps) => {
+						ui.screen.audio_apps = Some(apps);
+						self.audio_scan = None;
+					}
+					Err(mpsc::TryRecvError::Disconnected) => {
+						ui.screen.audio_apps = Some(Err("Audio application discovery stopped"));
+						self.audio_scan = None;
+					}
+					Err(mpsc::TryRecvError::Empty) => {}
+				}
+			}
+			if ui.screen.native_gamestream
+				&& self.audio_scan.is_none()
+				&& std::mem::take(&mut ui.screen.refresh_audio_apps)
+			{
+				let (send, receive) = mpsc::sync_channel(1);
+				let wake = ctx.clone();
+				ui.screen.audio_apps = None;
+				let result = std::thread::Builder::new()
+					.name("screen-audio-apps".into())
+					.spawn(move || {
+						let _ = send.send(discord_voice::screen::playback_apps());
+						wake.request_repaint();
+					});
+				if result.is_ok() {
+					self.audio_scan = Some(receive);
+				} else {
+					ui.screen.audio_apps = Some(Err("Could not start audio application discovery"));
+				}
+			}
+		}
+
 		let call_context = call
 			.as_ref()
 			.map(|call| (call.generation, call.channel, call.request));
@@ -455,6 +501,7 @@ impl Screen {
 					transport,
 					bitrate,
 					post_to_chat,
+					audio_excluded,
 				} => {
 					let requested = ui.screen.context;
 					let valid = settings
@@ -511,8 +558,11 @@ impl Screen {
 									runtime,
 									context,
 									settings,
-									bitrate,
-									post_to_chat,
+									P2pOptions {
+										bitrate,
+										post_to_chat,
+										audio_excluded,
+									},
 									ctx,
 								) {
 									self.status = error.into();
@@ -765,10 +815,16 @@ impl Screen {
 		runtime: &Runtime,
 		context: Context,
 		settings: Settings,
-		bitrate: P2pBitrate,
-		post_to_chat: bool,
+		options: P2pOptions,
 		ctx: &egui::Context,
 	) -> Result<(), &'static str> {
+		let P2pOptions {
+			bitrate,
+			post_to_chat,
+			audio_excluded,
+		} = options;
+		#[cfg(not(target_os = "linux"))]
+		drop(audio_excluded);
 		let target_bitrate = bitrate.bps(settings);
 		#[cfg(target_os = "linux")]
 		let native = discord_voice::gamestream::available();
@@ -823,6 +879,7 @@ impl Screen {
 								stats_tx,
 								wake_host,
 								preview_sink,
+								audio_excluded,
 							)
 							.await
 						}
@@ -976,6 +1033,7 @@ mod tests {
 				transport: ShareTransport::Discord,
 				bitrate: P2pBitrate::Auto,
 				post_to_chat: false,
+				audio_excluded: Vec::new(),
 			});
 			let call = Call {
 				generation: state.generation,

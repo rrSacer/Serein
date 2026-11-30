@@ -5286,3 +5286,15 @@ group-add-title = DM에 친구 추가
 group-add-subtitle = 이 그룹에 추가할 친구를 선택하세요.
 group-add-full = 이 그룹은 최대 인원인 10명에 도달했습니다.
 group-add-confirm = 친구 추가
+
+screen-audio-exclusions = 앱 오디오 제외
+
+screen-audio-apps-loading = 오디오를 재생하는 앱을 찾는 중…
+
+screen-audio-apps-unavailable = 오디오 앱을 불러오지 못했습니다. 새로 고침하여 다시 시도하세요.
+
+screen-audio-apps-empty = 앱에서 소리를 재생한 뒤 목록을 새로 고침하세요.
+
+screen-audio-apps-help = 방송에서 소리를 제외할 앱을 선택하세요.
+
+screen-audio-apps-refresh = 앱 새로 고침

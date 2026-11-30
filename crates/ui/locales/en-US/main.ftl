@@ -5324,3 +5324,15 @@ group-add-full = This group has reached the 10-person limit.
 group-add-confirm = Add Friend
 
 screen-body-gamestream-note = Native Sunshine/Moonlight over Tailscale or LAN, inside Serein. Shares a monitor with its cursor; select the output resolution.
+
+screen-audio-exclusions = Exclude app audio
+
+screen-audio-apps-loading = Looking for apps with audio…
+
+screen-audio-apps-unavailable = Could not list apps with audio. Refresh to retry.
+
+screen-audio-apps-empty = Play some sound in an app, then refresh to find it.
+
+screen-audio-apps-help = Check the apps whose audio you want to keep out of the stream.
+
+screen-audio-apps-refresh = Refresh apps
