@@ -1330,17 +1330,16 @@ async fn filtered_sunshine_audio_excludes_own_and_selected_streams() {
 	let mut levels = [0.0f32; 3];
 	// Analyze the final second in 10 ms windows. The per-tone magnitudes are
 	// phase independent and survive the mix's short gaps during stream attach.
-	for window in sample[48000 * 2 * 4 * 2..].chunks_exact(480 * 8) {
+	for window in sample[48000 * 2 * 4 * 2..].as_chunks::<{ 480 * 8 }>().0 {
 		for (index, (_, _, frequency)) in tones.iter().enumerate() {
-			let (re, im) =
-				window
-					.chunks_exact(8)
-					.enumerate()
-					.fold((0.0, 0.0), |(re, im), (i, frame)| {
-						let phase = std::f32::consts::TAU * i as f32 * frequency / 48000.0;
-						let value = f32::from_le_bytes(frame[..4].try_into().unwrap());
-						(re + value * phase.cos(), im + value * phase.sin())
-					});
+			let (re, im) = window.as_chunks::<8>().0.iter().enumerate().fold(
+				(0.0, 0.0),
+				|(re, im), (i, frame)| {
+					let phase = std::f32::consts::TAU * i as f32 * frequency / 48000.0;
+					let value = f32::from_le_bytes(frame[..4].try_into().unwrap());
+					(re + value * phase.cos(), im + value * phase.sin())
+				},
+			);
 			levels[index] += re.hypot(im) / 480.0 / 100.0;
 		}
 	}
