@@ -35,6 +35,7 @@ static Message latest_video, audio_queue[8];
 static unsigned audio_head, audio_count;
 static atomic_bool ended;
 static atomic_int failure;
+static atomic_bool terminated_called;
 static volatile sig_atomic_t interrupted;
 static atomic_uint_fast64_t encoded_bytes;
 static uint64_t micros(void);
@@ -250,7 +251,7 @@ static void stop_writer(void) {
   pthread_cond_broadcast(&available);
   pthread_mutex_unlock(&lock);
 }
-static void terminated(int code) { atomic_store(&failure, code); stop_writer(); }
+static void terminated(int code) { atomic_store(&failure, code); atomic_store(&terminated_called, true); stop_writer(); }
 static void quiet(const char *format, ...) { (void)format; }
 static void handle_signal(int sig) { (void)sig; interrupted = 1; }
 int main(int argc, char **argv) {
@@ -326,7 +327,15 @@ int main(int argc, char **argv) {
   LiStopConnection();
   free(latest_video.data);
   for (unsigned i = 0; i < audio_count; i++) free(audio_queue[(audio_head + i) % 8].data);
-  if (result) return error("Moonlight could not establish the media connection; check the host firewall");
-  if (atomic_load(&failure)) return error("Moonlight lost the Sunshine media connection; try reopening the stream");
+  if (result) {
+    char message[160];
+    snprintf(message, sizeof(message), "Moonlight could not establish the media connection (start code %d)", result);
+    return error(message);
+  }
+  if (atomic_load(&terminated_called)) {
+    char message[160];
+    snprintf(message, sizeof(message), "Moonlight lost the Sunshine media connection (termination code %d)", atomic_load(&failure));
+    return error(message);
+  }
   return 0;
 }

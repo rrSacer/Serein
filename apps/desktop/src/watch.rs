@@ -25,6 +25,35 @@ const SIGNAL_TIMEOUT: Duration = Duration::from_secs(30);
 const DECODED_BUDGET: usize = 128 * 1024 * 1024;
 const MAX_ENDED_LINKS: usize = 32;
 
+struct StreamFailure {
+	report: String,
+	path: Option<std::path::PathBuf>,
+}
+
+fn save_stream_failure(report: &str) -> Option<std::path::PathBuf> {
+	use std::io::Write;
+	let directory = local_store::data_dir().ok()?.join("logs");
+	std::fs::create_dir_all(&directory).ok()?;
+	let path = directory.join("screen-share-error.txt");
+	let temporary = directory.join(format!(".screen-share-error-{}", std::process::id()));
+	let mut options = std::fs::OpenOptions::new();
+	options.write(true).create_new(true);
+	#[cfg(unix)]
+	{
+		use std::os::unix::fs::OpenOptionsExt;
+		options.mode(0o600);
+	}
+	let mut file = options.open(&temporary).ok()?;
+	let result = file
+		.write_all(report.as_bytes())
+		.and_then(|()| std::fs::rename(&temporary, &path));
+	if result.is_err() {
+		let _ = std::fs::remove_file(temporary);
+		return None;
+	}
+	Some(path)
+}
+
 /// Latest stream picture and whether the UI still has to upload it.
 pub(super) type Slot = Option<(platform::video::Picture, bool)>;
 
@@ -237,6 +266,7 @@ pub(super) struct Watch {
 	live: Option<Live>,
 	/// The streamer stopped or the view failed; cleared on the next poll.
 	ended: Option<(ui::design::Level, Cow<'static, str>, Option<String>)>,
+	failure: Option<StreamFailure>,
 	sequence: u64,
 	status: &'static str,
 	/// GPU texture behind `ui.voice_stream_view`.
@@ -393,6 +423,33 @@ impl Watch {
 		call: Option<super::screen::Call<'_>>,
 		audio: Option<std::sync::mpsc::SyncSender<discord_voice::PlaybackFrame>>,
 	) -> Option<Command> {
+		if let Some(failure) = &self.failure {
+			let mut close = false;
+			egui::Window::new("Screen sharing error")
+				.collapsible(false)
+				.show(ctx, |ui| {
+					ui.label(
+						"The stream stopped. Copy these details to help diagnose the problem.",
+					);
+					ui.add(egui::Label::new(&failure.report).selectable(true));
+					if let Some(path) = &failure.path {
+						ui.label(format!("Saved to: {}", path.display()));
+					} else {
+						ui.label("Could not save the log; you can still copy the details.");
+					}
+					ui.horizontal(|ui| {
+						if ui.button("Copy error details").clicked() {
+							ui.ctx().copy_text(failure.report.clone());
+						}
+						if ui.button("Close").clicked() {
+							close = true;
+						}
+					});
+				});
+			if close {
+				self.failure = None;
+			}
+		}
 		let mut direct_requested = false;
 		if let Some(request) = ui.p2p_watch_request.take() {
 			match request {
@@ -477,6 +534,36 @@ impl Watch {
 			}
 		}
 		if let Some((level, message, ended_link)) = self.ended.take() {
+			#[cfg(target_os = "linux")]
+			if level == ui::design::Level::Warning
+				&& ended_link
+					.as_deref()
+					.is_some_and(discord_voice::gamestream::is_gamestream_link)
+			{
+				let stats = self.live.as_ref().and_then(|live| match &live.kind {
+					LiveKind::P2p { stats, .. } => Some(stats.borrow().clone()),
+					_ => None,
+				});
+				let now = std::time::SystemTime::now()
+					.duration_since(std::time::UNIX_EPOCH)
+					.unwrap_or_default()
+					.as_secs();
+				let reason: String = message
+					.chars()
+					.filter(|c| !c.is_control())
+					.take(512)
+					.collect();
+				let report = format!(
+					"Serein screen sharing failure\nUnix time: {now}\nRole: viewer\nError: {reason}\nState: {:?}\nVideo: {}x{}, {} fps\nNo invitation, address or credentials included.\n",
+					stats.as_ref().map(|s| s.state),
+					stats.as_ref().map_or(0, |s| s.width),
+					stats.as_ref().map_or(0, |s| s.height),
+					stats.as_ref().map_or(0, |s| s.fps)
+				);
+				let path = save_stream_failure(&report);
+				self.failure = Some(StreamFailure { report, path });
+				ctx.request_repaint();
+			}
 			let discord_context = self.discord_context();
 			let was_direct = matches!(
 				self.live.as_ref().map(|live| &live.kind),
