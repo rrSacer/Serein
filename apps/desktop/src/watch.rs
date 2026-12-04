@@ -1123,6 +1123,7 @@ mod tests {
 					wake: Wake::new(&ctx, None),
 				}),
 				ended: None,
+				failure: None,
 				sequence: 0,
 				status: "",
 				texture: Default::default(),
